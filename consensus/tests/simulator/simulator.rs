@@ -121,10 +121,9 @@ pub struct GlobalState<CS: ClockSource> {
     committee_size: u32,
     nodes: BTreeMap<NodeID, Replica<CS>>,
     unstarted: BTreeMap<NodeID, Replica<CS>>,
-    timeline: Timeline<CS::Clock>,
+    timeline: Timeline<CS>,
     timers: BTreeMap<NodeID, TimerQueue<CS::Clock>>,
     stable_net_delay: <<CS as ClockSource>::Clock as Clock>::Duration,
-    clock: CS,
     commits: BTreeMap<NodeID, Vec<Commit<CS::Clock>>>,
     view_timeouts: u64,
 }
@@ -182,7 +181,7 @@ impl<CS: ClockSource> GlobalState<CS> {
     }
 
     pub fn clock(&self) -> &CS {
-        &self.clock
+        self.timeline.clock()
     }
 
     pub fn now(&self) -> CS::Clock {
@@ -306,9 +305,9 @@ where
         rng: Randomness,
         trace: Option<Trace>,
     ) -> Self {
-        let mut timeline = Timeline::new(clock.now());
+        let mut timeline = Timeline::new(clock);
         for node_id in nodes.keys().copied() {
-            let at = starts.get(&node_id).copied().unwrap_or(clock.now());
+            let at = starts.get(&node_id).copied().unwrap_or(timeline.now());
             timeline.add_event(Event::Start { node_id }, at);
         }
         let mut simulator = Self {
@@ -319,7 +318,6 @@ where
                 timeline,
                 timers: BTreeMap::new(),
                 stable_net_delay,
-                clock,
                 commits: BTreeMap::new(),
                 view_timeouts: 0,
             },
@@ -409,7 +407,6 @@ where
     pub fn advance_to(&mut self, at: CS::Clock) {
         assert!(self.state.next_time().is_none_or(|next| next > at));
         self.state.timeline.advance_to(at);
-        self.state.clock.set(at);
     }
 
     pub fn stop_node(&mut self, node_id: NodeID) -> Result<NodeStorage> {
@@ -458,7 +455,7 @@ where
             storage,
             mempool,
             node_id,
-            self.state.clock.clone(),
+            self.state.clock().clone(),
             FixedPolicy {
                 view_timeout: self.timeouts.view_timeout,
                 lock_timeout: self.timeouts.lock_timeout,
@@ -562,7 +559,6 @@ where
             return Ok(None);
         };
         let now = self.state.timeline.now();
-        self.state.clock.set(now);
 
         let traced = self.trace.is_some();
         let (action, message_id) = (event.action(), event.message_id());

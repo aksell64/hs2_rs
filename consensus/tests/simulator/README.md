@@ -1,128 +1,107 @@
-### Run tests
+# Deterministic Simulation Testing
 
-    cargo test -p hotstuff-consensus --features testing --test e2e                        # all e2e tests
-    cargo test -p hotstuff-consensus --features testing --test e2e simulator::scenarios   # simulator scenarios only
-    cargo test -p hotstuff-consensus --features testing --test e2e sync_happy_path        # one test
+This simulator is a deterministic simulation testing (DST) harness for checking the safety and liveness of the Rust consensus implementation. It runs replicas under virtual time, scheduling message delivery, block synchronization, and timer expiration without relying on wall-clock time. Scenarios control network delays, Byzantine behavior, and node failures and recovery; randomized choices are seeded so that a scenario can be reproduced. For example, run the equivocation scenario from the repository root:
 
-The name filter matches a substring of the test path. The `e2e` target needs the `testing` feature
-(`required-features` in `consensus/Cargo.toml`); without it cargo skips the target.
-
-### Traces
-
-Scenarios run through `for_each_seed`, which passes `verbose = false`. When a seed fails, it reruns that
-seed with `verbose = true`, so a failure gets a trace automatically, with the violation recorded in it.
-
-To trace a specific scenario and seed, use `replay_seed`:
-
-    #[test]
-    fn replay_seed() -> Result<()> {
-        let seed = 500;
-        replay(seed, eviction)
-    }
-
-Pass the scenario function directly. `replay` enables tracing and uses its name, so this writes
-`eviction-500.md` and `eviction-500.json` instead of `replay_seed-500`.
-
-Run with `--nocapture` to see the trace path and the command to serve and open its viewer over HTTP:
-
-    cargo test -p hotstuff-consensus --features testing --test e2e simulator::scenarios::replay_seed -- --exact --nocapture --test-threads=1
-
-The trace is not printed to the console. Each simulator writes a markdown file to
-`target/tmp/traces/<test>-<seed>.md`. Another simulator built with the same seed in the same test gets
-`<test>-<seed>-1.md`, `<test>-<seed>-2.md`, … in build order. A new run overwrites files with the same
-name and leaves the others, so clear the directory to start fresh:
-
-    rm -rf target/tmp/traces
-
-### Viewer
-
-Open an existing JSON trace in the browser with one command:
-
-    python3 docs/spec/quint/tools/viz.py target/tmp/traces/<test>-<seed>.json --serve
-
-This serves a snapshot of the selected trace on `127.0.0.1`, chooses a free port, and opens the viewer
-with the trace already loaded. Add `--step 170` to open a particular step, or `--port 8000` to choose
-the port. Stop the server with `Ctrl+C`; rerun the command to load an updated trace.
-
-Next to each `.md` goes a `.json` in the format of the spec trace viewer. Open it with "Open trace…" in
-`docs/spec/quint/tools/viewer.html`, or inline it into one page:
-
-    python3 docs/spec/quint/tools/viz.py target/tmp/traces/<test>-<seed>.json --html trace.html
-
-`runner.mark(at, "label")` draws a labelled line across the diagram after the current step, and a row in the
-`.md`. Each simulator event is one step. The page header shows the setup, the notes from `runner.note` and the
-violation, if any; a failed trace opens at its last step, marked with a red line. A blocksync has no sender in the
-simulator, so it is a `sync` tag on the step and not an arrow; the step label and the `Progress` card count the
-blocks that were already stored. QCs have no signers, because a threshold signature does not reveal them.
-
-Behavior factories in `byzantine_behaivors.rs` return a named `ByzantineProxy` with activation enabled
-by default. For conditional activation, set `proxy.activate_when`, for example:
-
-```rust
-let mut proxy = equivocation_proxy();
-proxy.activate_when = Box::new(with_probability::<VirtualClock>(70));
+```bash
+cargo test -p hotstuff-consensus --features testing --test e2e --release simulator::scenarios::equivocation_test -- --exact --nocapture
 ```
 
-The lane header lists the handlers configured at the selected step; hover to see the full list.
-`no handler` means the node is declared Byzantine but follows the protocol without an override.
-The header describes configuration. Event points show the names of handlers actually called on that step,
-with a caption and a `handlers` row in the event details. Byzantine calls have a red outline and the `faulty`
-tag; mutation calls have an accent-colored outline and the `mutated` tag.
-A handler may delegate to honest processing for an input; its name records the call, not necessarily an attack.
+## Writing tests
 
-### Mutating checked nodes
-
-Use `mutate_node` to override a node while keeping it in `honest_nodes()`, `honest_views()`,
-and `honest_commit_logs()`. Safety and liveness checks continue to include it:
+Tests in [scenarios.rs](scenarios.rs) use `Setup` to configure the committee, delivery delay, and timeouts, then pass the simulator to a `Runner`. An `Env` defines the invariants and stopping condition; `Runner::run` advances virtual time and checks the invariants after each simulation step. The happy path below uses four honest replicas, a fixed delivery delay, and replica start times drawn from the seeded `Randomness` generator shared with `Setup`. It checks `safety()` throughout execution and stops when every replica has committed height 5 or higher, failing if the condition is not reached by virtual time 2,000. The `verbose` flag enables trace recording.
 
 ```rust
-let adversary = Adversary::new([3])
-    .mutate_node(NodeSelector::Id(NodeID::from(1)), silent_proxy);
+use super::dsl::{Setup, min_committed_height};
+use super::invariants::safety;
+use super::rng::Randomness;
+use super::runner::{Env, Runner};
+
+fn happy_path_scenario(seed: u64, verbose: bool) -> anyhow::Result<()> {
+    let rnd = Randomness::new(seed);
+    let sim = Setup::new(4)
+        .rng(rnd.clone())
+        .verbose(verbose)
+        .delay(10)
+        .timeouts(300, 100)
+        .start_in_interval(&rnd, 0, 50)
+        .build()?;
+    let mut runner = Runner::new(sim);
+    let mut env = Env::new()
+        .invariant(safety())
+        .stop_cond(|ctx| min_committed_height(ctx) >= 5)
+        .deadline(2_000);
+
+    runner.run(&mut env)
+}
 ```
 
-`Id` must name a non-Byzantine committee member. `All` selects all such members, and `Range(f)` selects
-at most `f` of them using the scenario RNG. Selection includes nodes that have not started yet.
-Each selected node gets its own handler state. Registrations are prepared once by `Runner::run`;
-reusing the same `Env` preserves both the selection and handler state.
-
-The viewer labels these nodes `mutated` and shows their handlers for the selected step. Mutation
-registrations never add nodes to `Adversary::byzantine_nodes` or the viewer's faulty-node set.
-
-`unlimited_votes_proxy(source, policy)` installs `UnlimitedVotesConsensus`, which allows repeated
-votes within the current view while preserving the view, lock, and proposal validation checks.
-`unlimited_votes_and_qcs_proxy(source, policy)` also installs `UnlimitedQCsCollector`.
-
-The same mutants collect votes separately for each `(view, block)`, allowing several QCs for different
-blocks in one view. Each collector keeps the normal quorum threshold and counts each signer only once
-for its block. Vote verification, collector leadership, and buffering of future-view votes still apply.
-Every assembled QC is replayed as `NewQC` through the normal driver, including blocksync if needed;
-the mutation does not add a separate QC broadcast or change pacemaker handling of old QCs.
-
-`nonconsecutive_commit_proxy(source, policy)` installs `NonconsecutiveCommitConsensus` and disables
-only the requirement that the two QCs used for a commit have
-consecutive views. It keeps normal voting, lock updates, block validation, and the check that a commit
-extends the executed chain. The component handles `ConsensusInput::Update`; the driver persists and
-returns its commits through the normal processing path, including replayed inputs:
+Pass the scenario to `for_each_seed` with a reproducible sequence from `random_seeds(count)`. The test below runs the scenario above across 1,000 seeds. On the first failure, `for_each_seed` reruns that seed with `verbose = true` to record a trace, then reports the error and seed.
 
 ```rust
-let fork_source = setup.state().clock().clone();
-let commit_source = fork_source.clone();
-let adversary = Adversary::new([3])
-    .byzantine_node(NodeSelector::All, move || {
-        tail_fork_proxy(
-            fork_source.clone(),
-            FixedPolicy { view_timeout, lock_timeout },
-        )
-    })
-    .mutate_node(NodeSelector::Id(NodeID::from(1)), move || {
-        nonconsecutive_commit_proxy(
-            commit_source.clone(),
-            FixedPolicy { view_timeout, lock_timeout },
-        )
-    });
+use super::dsl::{for_each_seed, random_seeds};
+
+#[test]
+fn happy_path_seeds() -> anyhow::Result<()> {
+    for_each_seed(&random_seeds(1_000), happy_path_scenario)
+}
 ```
 
-`tail_fork_proxy(source, policy)` installs `TailForkConsensus`. When creating a proposal, the component
-passes the QC carried by the block certified by `high_qc` to the normal consensus implementation,
-creating a sibling of that certified block. It uses the previous QC along the chain even when views
-have gaps, and leaves proposals over genesis unchanged.
+## Trace visualization
+
+The browser viewer shows the message timeline, block tree, QCs, commits, and replica state at each simulation step. Select a step to inspect its input, effects, state changes, and preceding events.
+
+Runs with `verbose = true` save traces under `target/tmp/traces/`. To record a specific run, set the seed and scenario in the existing `replay_seed` test, using `replay(seed, equivocation)` for example, then run:
+
+```bash
+cargo test -p hotstuff-consensus --features testing --test e2e --release simulator::scenarios::replay_seed -- --exact --nocapture
+```
+
+Run the `python3 ... --serve` command printed under `Open trace`. It starts a local HTTP server and opens the viewer in a browser. Press `Ctrl+C` to stop the server.
+
+You will see something like this:
+
+![Simulation trace viewer showing the message timeline, block tree, and commit progress](assets/trace-viewer.png)
+
+## Coverage
+
+The scenarios in [scenarios.rs](scenarios.rs) check safety throughout execution. Network and blocksync delays are randomized before GST and fixed at `delta` afterward; pre-GST deliveries are capped at `GST + delta`. Commit progress means that every honest replica exceeds the maximum honest committed height recorded at entry into the selected epoch.
+
+### Equivocation
+
+**Network and nodes:** Pre-GST delays sampled from `1..=100 * delta`; staggered starts. A random subset of the `f` Byzantine replicas activates equivocation with 70% probability per input. An active leader sends two conflicting proposals for the same view to each recipient.
+
+**What we check:** Safety and commit progress within the deadline for the next epoch after GST and honest startup.
+
+**Result:** Success — 10,000 seeds, 0 failures.
+
+### Tail fork
+
+**Network and nodes:** Pre-GST delays sampled from `1..=100 * delta`; staggered starts; `f = 3..=5`, `n = 3f + 1`. Every Byzantine leader proposes on the justify of the block certified by `high_qc`, bypassing the certified tip.
+
+**What we check:** Safety, bounded commit progress, and complete exit from the measured epoch. After a common commit in the following epoch, check `1 <= lost <= 3f`, where `lost` counts views whose blocks did not enter the committed chain.
+
+**Result:** Success — 10,000 seeds, 0 failures.
+
+### Non-monotonic votes
+
+**Network and nodes:** Pre-GST delays sampled from `1..=10_000 * delta`; staggered starts. Selected Byzantine replicas bypass the current-view and last-voted-view checks with 70% activation probability per input, while retaining the lock check.
+
+**What we check:** Safety and commit progress within the deadline for the next epoch after GST and honest startup.
+
+**Result:** Success — 10,000 seeds, 0 failures.
+
+### Recovery among Byzantine replicas
+
+**Network and nodes:** Pre-GST delays sampled from `1..=100 * delta`; staggered starts. Of the `f` faulty replicas, `f-k` behave normally, then stop at random times and recover from their databases. Once all selected replicas have stopped, the other `k` suppress outgoing network messages. Honest replicas stay online.
+
+**What we check:** After GST and recovery, all honest replicas cross the selected epoch boundary within `2d` of the first honest entry and make commit progress by the epoch deadline. Recovered faulty replicas remain outside the honest-node checks.
+
+**Result:** Success — 100 seeds, 0 failures.
+
+### Recovery among honest replicas
+
+**Network and nodes:** Pre-GST delays sampled from `1..=100 * delta`. A random nonempty subset of honest replicas stops and later recovers from its databases. All Byzantine replicas suppress outgoing network messages after the last selected honest replica stops.
+
+**What we check:** Whether the honest replicas can resume epoch advancement and commit progress after recovery.
+
+**Result:** **Failure of liveness**, reproduced with seed `4532161160992623299`. Some recovered replicas remain in an old epoch after missing its boundary certificates; the current recovery path does not ensure they receive a newer QC or TC. The remaining replicas cannot assemble the quorum needed to advance, and the simulation stalls with `no events, no timers`. The Rust test expects this panic, so reproducing the failure passes the test. These additional honest crashes exceed the fixed fault model.

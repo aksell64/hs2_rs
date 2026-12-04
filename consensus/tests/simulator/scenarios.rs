@@ -1,12 +1,16 @@
 use super::adversary::*;
-use super::byzantine_behaivors::{equivocation_proxy, non_monotonic_proxy, silent_proxy};
+use super::byzantine_behaivors::{
+    equivocation_proxy, non_monotonic_proxy, silent_proxy, tail_fork_proxy,
+};
 use super::dsl::*;
 use super::invariants::*;
 use super::rng::Randomness;
 use super::runner::{Env, Runner};
 use anyhow::{Context as _, Result, ensure};
+use hotstuff_consensus::mocks::scheme::{TestCommand, TestScheme};
 use hotstuff_consensus::mocks::timeouts::FixedPolicy;
 use hotstuff_consensus::protocol::leaders::{LeaderPolicy, RoundRobin};
+use hotstuff_consensus::storage::ReadStorage;
 use hotstuff_types::node::NodeID;
 use std::cell::Cell;
 use std::rc::Rc;
@@ -16,7 +20,7 @@ const VERBOSE: bool = false;
 #[test]
 fn replay_seed() -> Result<()> {
     let seed = 7617890157137703680;
-    replay(seed, recovery_among_honest)
+    replay(seed, equivocation)
 }
 
 #[test]
@@ -103,6 +107,169 @@ fn equivocation(seed: u64, verbose: bool) -> Result<()> {
              max height before = {height_before}, epoch entered at = {epoch_entered_at}, seed = {seed}"
         )
     })?;
+    Ok(())
+}
+
+#[test]
+fn tail_fork_test() -> Result<()> {
+    for_each_seed(&random_seeds(1_0_000), tail_fork)
+}
+
+fn tail_fork(seed: u64, verbose: bool) -> Result<()> {
+    let rnd = Randomness::new(seed);
+    let f = rnd.range(3, 5) as u32;
+    let n = 3 * f + 1;
+    let delta = rnd.range(5, 30);
+    let blocksync_delta = delta;
+    let d = delta + blocksync_delta;
+    let gst = rnd.range(1, 50 * delta);
+    let lock_timeout = rnd.range(3 * d + 1, 5 * d);
+    let view_timeout = rnd.range(lock_timeout + 7 * d + 1, lock_timeout + 10 * d);
+
+    let setup = setup(n, delta, view_timeout, lock_timeout)
+        .rng(rnd.clone())
+        .verbose(verbose)
+        .start_in_interval(&rnd, 1, delta * 10)
+        .build()?;
+
+    let clock = setup.state().clock().clone();
+    let adversary =
+        Adversary::new(rnd.sample_exact(n, f)).byzantine_node(NodeSelector::All, move || {
+            tail_fork_proxy(
+                clock.clone(),
+                FixedPolicy {
+                    view_timeout,
+                    lock_timeout,
+                },
+            )
+        });
+
+    let delivery = until_gst(gst, delta, uniform(1, 100 * delta, rnd.clone()));
+    let mut runner = Runner::new(setup);
+    let mut env = Env::new()
+        .adversary(adversary.delivery(delivery))
+        .stop_cond(time_reached(gst))
+        .invariant(safety());
+    runner.run(&mut env)?;
+    runner.mark(gst, "GST");
+
+    if runner.context(&env).honest_unstarted().count() > 0 {
+        env = env
+            .stop_cond(|ctx| ctx.honest_unstarted().count() == 0)
+            .deadline(gst.max(10 * delta));
+        runner.run(&mut env)?;
+    }
+
+    let ctx = runner.context(&env);
+    let leaders = RoundRobin::new(n);
+    let epoch_view = leaders.epoch_end(max_view(&ctx)) + 1;
+
+    env = env.stop_cond(move |ctx| max_view(ctx) >= epoch_view);
+    runner.run(&mut env)?;
+
+    let epoch_entered_at = runner.state().now();
+    let height_before = max_committed_height(&runner.context(&env));
+    let epoch_end = leaders.epoch_end(epoch_view);
+    let epoch_duration = leaders.epoch_length() * view_timeout;
+    let commit_deadline = epoch_entered_at + epoch_duration + 2 * d;
+    runner.mark(
+        epoch_entered_at,
+        &format!("first honest in epoch {epoch_view}"),
+    );
+    runner.note(format!(
+        "gst = {gst}, epoch_view = {epoch_view}, height_before = {height_before}, \
+         commit deadline = {commit_deadline}, network delay = {delta}, sync delay = {blocksync_delta}"
+    ));
+    env = env
+        .stop_cond(move |ctx| min_committed_height(ctx) > height_before)
+        .deadline(commit_deadline);
+    runner.run(&mut env).with_context(|| {
+        format!(
+            "no progress under tail-fork from epoch {epoch_view} by {commit_deadline}: \
+             max height before = {height_before}, epoch entered at = {epoch_entered_at}, seed = {seed}"
+        )
+    })?;
+
+    let exit_deadline = epoch_entered_at + epoch_duration + 4 * d;
+    env = env
+        .stop_cond(move |ctx| min_view(ctx) > epoch_end)
+        .deadline(exit_deadline);
+    runner.run(&mut env).with_context(|| {
+        format!(
+            "not all honest nodes left epoch {epoch_view} by {exit_deadline}, seed = {seed}"
+        )
+    })?;
+    runner.mark(
+        runner.state().now(),
+        &format!("all honest left epoch {epoch_view}"),
+    );
+
+    let ctx = runner.context(&env);
+    let next_epoch = epoch_end + 1;
+    let settle_view = (next_epoch..=leaders.epoch_end(next_epoch))
+        .find(|&view| (view..=view + 2).all(|v| !ctx.is_byzantine(leaders.leader(v))))
+        .context("no commitView in the next epoch")?;
+    let collector = leaders.leader(settle_view + 1);
+    let settle_deadline = runner.state().now() + epoch_duration + 2 * d;
+    runner.note(format!(
+        "exit deadline = {exit_deadline}, settle view = {settle_view}, \
+         settle deadline = {settle_deadline}"
+    ));
+    env = env
+        .stop_cond(move |ctx| {
+            let replica = ctx
+                .state
+                .replica(collector)
+                .expect("honest collector is running");
+            let storage: &dyn ReadStorage<TestScheme, TestCommand> = replica.storage();
+            let Some(qc) = storage.get_block_qc(settle_view).expect("read settlement QC") else {
+                return false;
+            };
+            ctx.honest_commit_logs()
+                .all(|(_, log)| log.iter().any(|commit| commit.hash == qc.block()))
+        })
+        .deadline(settle_deadline);
+    runner.run(&mut env).with_context(|| {
+        format!(
+            "epoch {epoch_view} did not settle under tail-fork by {settle_deadline}: \
+             waiting for all honest nodes to commit view {settle_view}, seed = {seed}"
+        )
+    })?;
+
+    let ctx = runner.context(&env);
+    let mut successful_views = Vec::new();
+    let mut lost_views = Vec::new();
+    for view in epoch_view..=epoch_end {
+        let replica = ctx
+            .state
+            .replica(leaders.leader(view + 1))
+            .context("collector is not running")?;
+        let storage: &dyn ReadStorage<TestScheme, TestCommand> = replica.storage();
+        let committed = storage.get_block_qc(view)?.is_some_and(|qc| {
+            ctx.honest_commit_logs()
+                .all(|(_, log)| log.iter().any(|commit| commit.hash == qc.block()))
+        });
+        if committed {
+            successful_views.push(view);
+        } else {
+            lost_views.push(view);
+        }
+    }
+    let lost = lost_views.len();
+    runner.mark(
+        runner.state().now(),
+        &format!("epoch {epoch_view}: lost = {lost}"),
+    );
+    runner.note(format!(
+        "epoch views = {epoch_view}..={epoch_end}, lost = {lost}, f = {f}, \
+         successful views = {successful_views:?}, lost views = {lost_views:?}"
+    ));
+    ensure!(
+        (1..=3 * f as usize).contains(&lost),
+        "tail-fork lost {lost} views in epoch {epoch_view}, expected 1..={}: \
+         successful views = {successful_views:?}, lost views = {lost_views:?}, seed = {seed}",
+        3 * f
+    );
     Ok(())
 }
 
