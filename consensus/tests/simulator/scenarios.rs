@@ -365,7 +365,7 @@ fn non_monotonic_votes(seed: u64, verbose: bool) -> Result<()> {
 
 #[test]
 fn recovery_test() -> Result<()> {
-    for_each_seed(&random_seeds(100), recovery)
+    for_each_seed(&random_seeds(1_0_000), recovery)
 }
 
 fn recovery(seed: u64, verbose: bool) -> Result<()> {
