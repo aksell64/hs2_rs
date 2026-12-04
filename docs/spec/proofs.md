@@ -1,8 +1,16 @@
 # Proofs
 
-**Notation.** $`H`$ is the set of honest nodes; $`V_i(t)`$ is the view of node $`i`$ at time $`t`$; $`e`$ is the first view of the epoch under consideration; $`l = L(v)`$ is the honest leader of view $`v`$; $`a_i`$ is the time when $`i`$ first enters the epoch; $`D_i(u)`$ is the deadline for view $`u`$; $`d`$ is the upper bound on message delivery time after $`\mathrm{GST}`$; $`\tau`$ is the interval between consecutive deadlines.
+**Notation.** $`H`$ is the set of honest nodes. A *view* is a round number: node $`i`$ is in view $`V_i(t)`$ at time $`t`$, and different nodes enter the same view at different times. $`L(v)`$ is the leader of view $`v`$ (round-robin); we write $`l=L(v)`$ when the leader is honest. An *epoch* consists of $`n`$ consecutive views (this is used in Lemma L7), and $`e`$ is the first view of the epoch under consideration. Node $`i`$ *enters* the epoch, i.e. *crosses its boundary*, at time $`a_i`$: the first time when $`V_i\ge e`$. $`D_i(u)`$ is the deadline for view $`u`$ at node $`i`$ (defined in the Liveness section). $`\tau`$ is the view timeout: the schedule of a node gives each view of the epoch $`\tau`$ time, so consecutive deadlines are $`\tau`$ apart. $`\mathrm{GST}`$ (Global Stabilization Time) is the moment after which the network is synchronous; before it message delays are arbitrary. $`d`$ is the upper bound on message delivery time after $`\mathrm{GST}`$.
 
-**Assumptions.** The committee is fixed and consists of $`n=3f+1`$ nodes, at most $`f`$ of which are Byzantine. Leaders rotate in round-robin order. Each epoch has length $`n`$. Message delivery between nodes takes strictly positive time. Local processing is instantaneous. Schedules are consistent, and $`\tau\gt\mathrm{LT}+7d`$. The required blocks are available, and the blocksync delay is $`0`$. Votes cast by honest nodes are available only to their recipients. $`\mathrm{LT}`$ is the lock timer duration, with $`\mathrm{LT}\gt3d`$. A message sent by an honest node to an honest recipient at time $`s`$ is delivered no later than $`\max\{s,\mathrm{GST}\}+d`$. In `OnReceiveQC`, after certificate verification, the block certified by the QC and its required ancestors are synchronized and processed by `Update` in ancestor-to-descendant order before the view transition. This rule applies regardless of the source of the QC and the current view.
+**Definitions.** *Genesis* is the initial block, known to all nodes; it has no parent and no justify. Every other block $`b`$ has a parent, $`b.\mathrm{parent}`$ (also written $`\mathrm{parent}(b)`$), and a justify, $`b.\mathrm{justify}`$: the certificate for the block that the proposer extends. $`\mathrm{QC}_v(b)`$ is a valid certificate for block $`b`$ in view $`v`$, i.e. it contains votes of at least $`2f+1`$ distinct nodes for $`b`$ in view $`v`$. For a certificate $`\mathrm{QC}_v(b)`$ we write $`\mathrm{node}(\mathrm{QC}_v(b))=b`$ (also $`\mathrm{QC}.\mathrm{node}`$) and $`\mathrm{view}(\mathrm{QC}_v(b))=v`$. Thus $`b.\mathrm{justify}.\mathrm{node}`$ is the block certified by the certificate stored in $`b`$. $`\mathrm{lockQC}_i`$ is the lock certificate of node $`i`$.
+
+**Assumptions (safety and liveness).** The committee is fixed and consists of $`n=3f+1`$ nodes, at most $`f`$ of which are Byzantine. Leaders rotate in round-robin order.
+
+Safety (lemmas S1-S5 and the safety theorem) uses only these assumptions. It holds for arbitrary message delays and does not depend on $`\mathrm{GST}`$, $`d`$, $`\tau`$ or $`\mathrm{LT}`$.
+
+**Additional assumptions (liveness only).** Each epoch has $`n`$ views. Message delivery between nodes takes strictly positive time. Local processing is instantaneous. Schedules are consistent, and $`\tau\gt\mathrm{LT}+7d`$. Votes cast by honest nodes are available only to their recipients. $`\mathrm{LT}`$ is the lock timer duration, with $`\mathrm{LT}\gt3d`$. A message sent by an honest node to an honest recipient at time $`s`$ is delivered no later than $`\max\{s,\mathrm{GST}\}+d`$.
+
+Blocksync is idealized: the required blocks are available, and the blocksync delay is $`0`$. In `OnReceiveQC`, after certificate verification, the block certified by the QC and its required ancestors are synchronized and processed by `Update` in ancestor-to-descendant order before the view transition. This rule applies regardless of the source of the QC and the current view. These assumptions are used in Lemmas L5 and L6; the real mechanism is described in [blocksync](../research/blocksync/blocksync.md).
 
 ## Safety
 
@@ -24,9 +32,9 @@ $$
 
 The intersection contains at least one honest node, since at most $`f`$ nodes are Byzantine. That node voted for two different blocks $`b`$ and $`b'`$ in view $`v`$, contradicting the protocol rule that an honest node votes at most once in each view. Therefore, $`b=b'`$. $`\square`$
 
-**Lemma S2 (parent of a certified block).** If a valid certificate $`\mathrm{QC}_v(b)`$ exists for a block $`b\ne\mathrm{genesis}`$, then $`b.\mathrm{parent}=b.\mathrm{justify}.\mathrm{node}`$.
+**Lemma S2 (parent of a certified block).** If a valid certificate $`\mathrm{QC}_v(b)`$ exists for a block $`b\ne\mathrm{genesis}`$, then $`\mathrm{parent}(b)=\mathrm{node}(b.\mathrm{justify})`$.
 
-**Proof.** The certificate contains a vote from at least one honest node, which checked this equality before voting. $`\square`$
+**Proof.** The certificate contains a vote from at least one honest node, which checked this equality (the voting rule requires that the parent of the proposed block is the block certified by its justify) before voting. $`\square`$
 
 **Lemma S3 (monotonicity of voting).** If an honest node voted in view $`u`$, then every subsequent vote it casts is in a view $`w\gt u`$.
 
@@ -38,7 +46,7 @@ $$
 b\preceq x.
 $$
 
-**Proof.** Suppose there is a valid certificate $`\mathrm{QC}_w(x)`$ with $`w\ge v`$ and $`b\npreceq x`$. Choose such a certificate with the smallest $`w`$. By S1, if $`w=v`$, then $`x=b`$, and if $`w=v+1`$, then $`x=b'`$. By S2, block $`b'`$ is a child of $`b`$, so both cases are excluded and $`w\gt v+1`$.
+**Proof.** Suppose there is a valid certificate $`\mathrm{QC}_w(x)`$ with $`w\ge v`$ and $`b\npreceq x`$. Among all such certificates choose one with the smallest view $`w`$ (a minimal counterexample). Then $`b\preceq y`$ holds for every valid certificate $`\mathrm{QC}_u(y)`$ with $`v\le u\lt w`$; this is used below. By S1, if $`w=v`$, then $`x=b`$, and if $`w=v+1`$, then $`x=b'`$. By S2, block $`b'`$ is a child of $`b`$, so both cases are excluded and $`w\gt v+1`$.
 
 Let $`x.\mathrm{justify}=\mathrm{QC}_q(p)`$. The quorums of certificates $`\mathrm{QC}_{v+1}(b')`$ and $`\mathrm{QC}_w(x)`$ intersect in at least $`f+1`$ nodes, so their common signers include an honest node $`i`$. By S3, it voted for $`b'`$ before voting for $`x`$.
 
@@ -105,18 +113,18 @@ $$
 **Lemma L1.** Let $`E`$ be an epoch whose first honest entry occurred at time $`t\ge\mathrm{GST}`$. Then every honest node crosses the boundary of $`E`$ within the interval $`[t,t+2d]`$:
 
 $$
-\forall i\in H:\qquad t\le t_i(E)\le t+2d.
+\forall i\in H:\qquad t\le a_i\le t+2d.
 $$
 
-Here, $`t_i(E)`$ is the time when node $`i`$ first reaches a view at least $`e`$.
+Here, $`a_i`$ is the time when node $`i`$ enters $`E`$, i.e. first reaches a view at least $`e`$. In particular, every honest node enters $`E`$, so $`a_i`$ is defined for all $`i\in H`$.
 
 **Proof.** Let $`j`$ be the first honest node to cross the boundary of $`E`$, at time $`t`$. It enters via $`\mathrm{TC}(e)`$ or $`\mathrm{QC}(e-1)`$. A certificate for a higher view requires an honest signer that had already crossed the boundary of $`E`$ before $`t`$, contradicting the choice of $`j`$.
 
 When entering via $`\mathrm{QC}(e-1)`$, node $`j`$ has $`\mathrm{curView}\lt e`$ before the transition, so it broadcasts the QC to all nodes. When entering via $`\mathrm{TC}(e)`$, node $`j`$ broadcasts it to all nodes as a leader in the epoch. In either case, every honest node receives the certificate no later than $`t+d\le t+2d`$.
 
-Processing the certificate moves the node to a view at least $`e`$ if it has not yet crossed that boundary. Therefore, $`t_i(E)\le t+2d`$. The choice of $`t`$ implies $`t_i(E)\ge t`$. $`\square`$
+Processing the certificate moves the node to a view at least $`e`$ if it has not yet crossed that boundary. Therefore, $`a_i\le t+2d`$. The choice of $`t`$ implies $`a_i\ge t`$. $`\square`$
 
-**Lemma L2 (view deadlines).** Suppose the first honest entry into epoch $`E`$ occurred after $`\mathrm{GST}`$, $`v\in E`$, and $`t_0`$ is the time of the first honest entry into $`v`$. Then, for any honest nodes $`i,j`$ that started the schedule for $`E`$,
+**Lemma L2 (view deadlines).** Suppose the first honest entry into epoch $`E`$ occurred after $`\mathrm{GST}`$, $`v\in E`$, and $`t_0`$ is the time of the first honest entry into $`v`$. Then, for any honest nodes $`i,j`$,
 
 $$
 D_i(v)\ge t_0+\tau-2d,
@@ -132,7 +140,7 @@ D_i(v)-t_0\ge\tau+a_i-a_k\ge\tau-2d,
 |D_i(v)-D_j(v)|=|a_i-a_j|\le2d.\quad\square
 $$
 
-**Corollary to Lemma L2.** If $`\tau\gt\mathrm{LT}+7d`$, then for every honest node $`i`$ that started the schedule for $`E`$,
+**Corollary to Lemma L2.** If $`\tau\gt\mathrm{LT}+7d`$, then for every honest node $`i`$,
 
 $$
 D_i(v)\gt t_0+\mathrm{LT}+5d.
@@ -146,7 +154,7 @@ $$
 
 **Proof.** Suppose there is an honest node $`i`$ with $`V_i(t_0) \gt v`$. Let $`t_1 \le t_0`$ be the time of the first transition by any honest node from a view $`\le v`$ to a view $`\gt v`$.
 
-The leader enters $`v`$ no later than $`a_l+(v-e)\tau`$: either immediately upon entering the epoch or as a result of the timers of preceding views. A $`\mathrm{QC}`$ may accelerate its progress. By Lemma L1, for any honest node $`k`$ with a schedule for $`E`$, $`|a_k-a_l|\le2d`$. Therefore,
+The leader enters $`v`$ no later than $`a_l+(v-e)\tau`$: either immediately upon entering the epoch or as a result of the timers of preceding views. A $`\mathrm{QC}`$ may accelerate its progress. By Lemma L1, for any honest node $`k`$, $`|a_k-a_l|\le2d`$. Therefore,
 
 $$
 t_0\le a_l+(v-e)\tau,\qquad
@@ -161,7 +169,7 @@ Now consider the first transition above $`v`$ at $`t_1`$:
 
 In the first two cases, $`t_1 \gt t_0`$ contradicts $`t_1 \le t_0`$; the last case contradicts the minimality of $`t_1`$. Therefore, $`\forall i\in H:\ V_i(t_0)\le v`$. $`\square`$
 
-**Corollary to Lemma L3.** Under the conditions of Lemma L3, when leader $`L(v)`$ enters $`v`$ at time $`s`$, for every honest node $`i`$ that started the schedule for $`E`$,
+**Corollary to Lemma L3.** Under the conditions of Lemma L3, when leader $`L(v)`$ enters $`v`$ at time $`s`$, for every honest node $`i`$,
 
 $$
 D_i(v)\ge s+\tau-2d\gt s+\mathrm{LT}.
@@ -246,7 +254,7 @@ $$
 t_{\mathrm{qc}}\le t_2+d\le t_1+5d\lt\infty.
 $$
 
-By the corollary to Lemma L5, the first honest entry into $`v+2`$ occurs at $`t_2`$. By the corollary to Lemma L2, for every honest node $`i`$ with a schedule for the epoch containing $`v+2`$,
+By the corollary to Lemma L5, the first honest entry into $`v+2`$ occurs at $`t_2`$. By the corollary to Lemma L2, for every honest node $`i`$,
 
 $$
 t_2+d\lt t_2+\mathrm{LT}+5d\lt D_i(v+2).
@@ -290,7 +298,7 @@ We show that $`v'=v+1`$.
 Therefore, $`v'=v+1`$. Consider the transition into this view.
 
 1. Via $`\mathrm{QC}(v)`$. The honest leader $`l`$ proposed a block after entering $`v`$, and the certificate was assembled later. Thus, the leader entered $`v`$ before $`t'\le t^{\ast}`$. A contradiction.
-2. Via a timeout of $`v`$ or $`\mathrm{TC}(v+1)`$. Both cases require an honest timeout of $`v`$ at some node $`k`$, so $`t'\ge D_k(v)`$. By Lemma L1, the leader crosses the boundary of $`E`$ no later than $`a_k+2d\lt D_k(v)\le t'`$. Before $`t'`$, honest nodes are at or below $`v`$, so the leader starts the schedule for $`E`$, and the timers bring it to $`v`$ no later than $`a_l+(v-e)\tau`$. Moreover,
+2. Via a timeout of $`v`$ or $`\mathrm{TC}(v+1)`$. Both cases require an honest timeout of $`v`$ at some node $`k`$, so $`t'\ge D_k(v)`$. By Lemma L1, the leader crosses the boundary of $`E`$ no later than $`a_k+2d\lt D_k(v)\le t'`$. Before $`t'`$, honest nodes are at or below $`v`$, so the leader enters $`E`$, and the timers bring it to $`v`$ no later than $`a_l+(v-e)\tau`$. Moreover,
 
 $$
 a_l+(v-e)\tau
@@ -349,7 +357,7 @@ By Lemma L9, honest nodes reach and leave it in finite time, and the first entry
 
 By Lemma L3 and its corollary, timeouts of $`v`$ occur after $`s+\mathrm{LT}`$, and the first honest transition above $`v`$ via a QC requires a proposal from $`L(v)`$. Therefore, the leader proposes a block $`b`$ no later than $`s+\mathrm{LT}`$.
 
-By Lemma L6, all honest nodes commit $`b`$ after $`t`$ and no later than some finite time $`T\gt t`$. A new commit increases a node's committed height, so $`\mathrm{height}(b)\gt h_i(t)`$ for every $`i\in H`$. Therefore,
+By Lemma L6, all honest nodes commit $`b`$ after $`t`$ and no later than some finite time $`T\gt t`$. Block $`b`$ was created after $`t`$, so it is not an ancestor of any block committed by time $`t`$, and it differs from all of them. By the safety theorem, $`b`$ and the last block committed by node $`i`$ by time $`t`$ are comparable under $`\preceq`$. Hence that block is a proper prefix of $`b`$, and $`\mathrm{height}(b)\gt h_i(t)`$ for every $`i\in H`$. Therefore,
 
 $$
 \min_{i\in H}h_i(T)
