@@ -1,16 +1,12 @@
 # Proofs
 
-**Notation.** $`H`$ is the set of honest nodes. A *view* is a round number: node $`i`$ is in view $`V_i(t)`$ at time $`t`$, and different nodes enter the same view at different times. $`L(v)`$ is the leader of view $`v`$ (round-robin); we write $`l=L(v)`$ when the leader is honest. An *epoch* consists of $`n`$ consecutive views (this is used in Lemma L7), and $`e`$ is the first view of the epoch under consideration. Node $`i`$ *enters* the epoch, i.e. *crosses its boundary*, at time $`a_i`$: the first time when $`V_i\ge e`$. $`D_i(u)`$ is the deadline for view $`u`$ at node $`i`$ (defined in the Liveness section). $`\tau`$ is the view timeout: the schedule of a node gives each view of the epoch $`\tau`$ time, so consecutive deadlines are $`\tau`$ apart. $`\mathrm{GST}`$ (Global Stabilization Time) is the moment after which the network is synchronous; before it message delays are arbitrary. $`d`$ is the upper bound on message delivery time after $`\mathrm{GST}`$.
+**Notation.** $`H`$ is the set of honest nodes. $`V_i(t)`$ is the current view of node $`i`$ at time $`t`$. $`L(v)`$ is the leader of view $`v`$. An *epoch* consists of $`n`$ consecutive views, and $`e`$ is the first view of the epoch under consideration. Node $`i`$ *enters* the epoch, i.e. *crosses its boundary*, at time $`a_i`$: the first time when $`V_i(t)\ge e`$. $`D_i(u)`$ is the deadline for view $`u`$ at node $`i`$ (defined in the Liveness section). $`\tau`$ is the interval between consecutive view deadlines in an epoch schedule. $`\mathrm{GST}`$ (Global Stabilization Time) is the moment after which the network is synchronous; before it message delays are arbitrary. $`d`$ is the upper bound on message delivery time after $`\mathrm{GST}`$.
 
-**Definitions.** *Genesis* is the initial block, known to all nodes; it has no parent and no justify. Every other block $`b`$ has a parent, $`b.\mathrm{parent}`$ (also written $`\mathrm{parent}(b)`$), and a justify, $`b.\mathrm{justify}`$: the certificate for the block that the proposer extends. $`\mathrm{QC}_v(b)`$ is a valid certificate for block $`b`$ in view $`v`$, i.e. it contains votes of at least $`2f+1`$ distinct nodes for $`b`$ in view $`v`$. For a certificate $`\mathrm{QC}_v(b)`$ we write $`\mathrm{node}(\mathrm{QC}_v(b))=b`$ (also $`\mathrm{QC}.\mathrm{node}`$) and $`\mathrm{view}(\mathrm{QC}_v(b))=v`$. Thus $`b.\mathrm{justify}.\mathrm{node}`$ is the block certified by the certificate stored in $`b`$. $`\mathrm{lockQC}_i`$ is the lock certificate of node $`i`$.
+**Definitions.** *Genesis* is the initial block of height zero, known to all nodes. The protocol is initialized with a valid certificate $`\mathrm{QC}_0(\mathrm{genesis})`$. Every other block $`b`$ has a parent, $`b.\mathrm{parent}`$ (also written $`\mathrm{parent}(b)`$), and a justify, $`b.\mathrm{justify}`$: the certificate for the block that the proposer extends. $`\mathrm{QC}_v(b)`$ is a valid certificate for block $`b`$ in view $`v`$, i.e. it contains votes of at least $`2f+1`$ distinct nodes for $`b`$ in view $`v`$. For a certificate $`\mathrm{QC}_v(b)`$ we write $`\mathrm{block}(\mathrm{QC}_v(b))=b`$ (also $`\mathrm{QC}.\mathrm{block}`$) and $`\mathrm{view}(\mathrm{QC}_v(b))=v`$. Thus $`b.\mathrm{justify}.\mathrm{block}`$ is the block certified by the certificate stored in $`b`$. $`\mathrm{lockQC}_i`$ is the lock certificate of node $`i`$.
 
-**Assumptions (safety and liveness).** The committee is fixed and consists of $`n=3f+1`$ nodes, at most $`f`$ of which are Byzantine. Leaders rotate in round-robin order.
+**Assumptions.** The committee is fixed and consists of $`n=3f+1`$ nodes, at most $`f`$ of which are Byzantine. Leaders rotate in round-robin order. Each epoch has $`n`$ views. Message delivery between nodes takes strictly positive time. Local processing is instantaneous. Schedules are consistent, and $`\tau\gt\mathrm{LT}+7d`$. Votes cast by honest nodes are available only to their recipients. $`\mathrm{LT}`$ is the lock timer duration, with $`\mathrm{LT}\gt3d`$. A message sent by an honest node to an honest recipient at time $`s`$ is delivered no later than $`\max\{s,\mathrm{GST}\}+d`$.
 
-Safety (lemmas S1-S5 and the safety theorem) uses only these assumptions. It holds for arbitrary message delays and does not depend on $`\mathrm{GST}`$, $`d`$, $`\tau`$ or $`\mathrm{LT}`$.
-
-**Additional assumptions (liveness only).** Each epoch has $`n`$ views. Message delivery between nodes takes strictly positive time. Local processing is instantaneous. Schedules are consistent, and $`\tau\gt\mathrm{LT}+7d`$. Votes cast by honest nodes are available only to their recipients. $`\mathrm{LT}`$ is the lock timer duration, with $`\mathrm{LT}\gt3d`$. A message sent by an honest node to an honest recipient at time $`s`$ is delivered no later than $`\max\{s,\mathrm{GST}\}+d`$.
-
-Blocksync is idealized: the required blocks are available, and the blocksync delay is $`0`$. In `OnReceiveQC`, after certificate verification, the block certified by the QC and its required ancestors are synchronized and processed by `Update` in ancestor-to-descendant order before the view transition. This rule applies regardless of the source of the QC and the current view. These assumptions are used in Lemmas L5 and L6; the real mechanism is described in [blocksync](../research/blocksync/blocksync.md).
+Blocksync is idealized: the required blocks are available, and the blocksync delay is $`0`$. In `OnReceiveQC`, after certificate verification, the block certified by the QC and its required ancestors are synchronized and processed by `Update` in ancestor-to-descendant order before the view transition. This rule applies regardless of the source of the QC and the current view.
 
 ## Safety
 
@@ -32,7 +28,7 @@ $$
 
 The intersection contains at least one honest node, since at most $`f`$ nodes are Byzantine. That node voted for two different blocks $`b`$ and $`b'`$ in view $`v`$, contradicting the protocol rule that an honest node votes at most once in each view. Therefore, $`b=b'`$. $`\square`$
 
-**Lemma S2 (parent of a certified block).** If a valid certificate $`\mathrm{QC}_v(b)`$ exists for a block $`b\ne\mathrm{genesis}`$, then $`\mathrm{parent}(b)=\mathrm{node}(b.\mathrm{justify})`$.
+**Lemma S2 (parent of a certified block).** If a valid certificate $`\mathrm{QC}_v(b)`$ exists for a block $`b\ne\mathrm{genesis}`$, then $`\mathrm{parent}(b)=b.\mathrm{justify}.\mathrm{block}`$.
 
 **Proof.** The certificate contains a vote from at least one honest node, which checked this equality (the voting rule requires that the parent of the proposed block is the block certified by its justify) before voting. $`\square`$
 
@@ -46,7 +42,7 @@ $$
 b\preceq x.
 $$
 
-**Proof.** Suppose there is a valid certificate $`\mathrm{QC}_w(x)`$ with $`w\ge v`$ and $`b\npreceq x`$. Among all such certificates choose one with the smallest view $`w`$ (a minimal counterexample). Then $`b\preceq y`$ holds for every valid certificate $`\mathrm{QC}_u(y)`$ with $`v\le u\lt w`$; this is used below. By S1, if $`w=v`$, then $`x=b`$, and if $`w=v+1`$, then $`x=b'`$. By S2, block $`b'`$ is a child of $`b`$, so both cases are excluded and $`w\gt v+1`$.
+**Proof.** Suppose there is a valid certificate $`\mathrm{QC}_w(x)`$ with $`w\ge v`$ and $`b\npreceq x`$. Among all such certificates choose one with the smallest view $`w`$ (a minimal counterexample). Then $`b\preceq y`$ holds for every valid certificate $`\mathrm{QC}_u(y)`$ with $`v\le u\lt w`$. By S1, if $`w=v`$, then $`x=b`$, and if $`w=v+1`$, then $`x=b'`$. By S2, block $`b'`$ is a child of $`b`$, so both cases are excluded and $`w\gt v+1`$.
 
 Let $`x.\mathrm{justify}=\mathrm{QC}_q(p)`$. The quorums of certificates $`\mathrm{QC}_{v+1}(b')`$ and $`\mathrm{QC}_w(x)`$ intersect in at least $`f+1`$ nodes, so their common signers include an honest node $`i`$. By S3, it voted for $`b'`$ before voting for $`x`$.
 
@@ -357,7 +353,7 @@ By Lemma L9, honest nodes reach and leave it in finite time, and the first entry
 
 By Lemma L3 and its corollary, timeouts of $`v`$ occur after $`s+\mathrm{LT}`$, and the first honest transition above $`v`$ via a QC requires a proposal from $`L(v)`$. Therefore, the leader proposes a block $`b`$ no later than $`s+\mathrm{LT}`$.
 
-By Lemma L6, all honest nodes commit $`b`$ after $`t`$ and no later than some finite time $`T\gt t`$. Block $`b`$ was created after $`t`$, so it is not an ancestor of any block committed by time $`t`$, and it differs from all of them. By the safety theorem, $`b`$ and the last block committed by node $`i`$ by time $`t`$ are comparable under $`\preceq`$. Hence that block is a proper prefix of $`b`$, and $`\mathrm{height}(b)\gt h_i(t)`$ for every $`i\in H`$. Therefore,
+By Lemma L6, all honest nodes commit $`b`$ after $`t`$ and no later than some finite time $`T\gt t`$. A new commit increases a node's committed height, so $`\mathrm{height}(b)\gt h_i(t)`$ for every $`i\in H`$. Therefore,
 
 $$
 \min_{i\in H}h_i(T)
