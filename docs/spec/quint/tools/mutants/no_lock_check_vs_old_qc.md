@@ -9,7 +9,7 @@ step: step
 
 `no_lock_check` on all nodes and `propose_old_qc` on the Byzantine node.
 
-Status: success: with a leader that proposes on the genesis QC, correct replicas without the lock check certify a fork of a committed block (also with `step_fair`).
+Status: success: with a leader that proposes on the genesis QC, correct replicas without the lock check certify a fork of a committed block (also with `step_stabilized`).
 
 ```diff
 --- consensus.qnt

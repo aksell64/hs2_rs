@@ -9,7 +9,7 @@ step: step
 
 `sm.qnt`, `apply_state`: the Byzantine node handles everything but sends nothing (no votes, proposals, wishes, statuses, TC relays).
 
-Status: success, deviates in every trace, also with `step_fair`; commits still happen with `step_fair`.
+Status: success, deviates in every trace, also with `step_stabilized`; commits still happen with `step_stabilized`.
 
 ```diff
 --- sm.qnt
@@ -20,7 +20,7 @@ Status: success, deviates in every trace, also with `step_fair`; commits still h
 +        val updated = popped.state.with("driver", counted).with("kv", res.kv)
 
 --- sm.qnt
--          net: res.net.foldl(received.net, (acc, env) => send(acc, state.node_id, env.to, env.msg)),
-+          net: if (is_byzantine(state.node_id)) received.net
-+               else res.net.foldl(received.net, (acc, env) => send(acc, state.node_id, env.to, env.msg)),
+-        val applied_network = res.net.foldl(received.net, (acc_net, env) => send(acc_net, state.node_id, env.to, env.msg))
++        val applied_network = if (is_byzantine(state.node_id)) received.net
++                              else res.net.foldl(received.net, (acc_net, env) => send(acc_net, state.node_id, env.to, env.msg))
 ```

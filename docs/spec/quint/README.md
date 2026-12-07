@@ -6,16 +6,16 @@ and pick the branch, e.g. the branch of a pull request, or `gh workflow run spec
 
     make test                                   # scenario tests
     make mutants                                # all mutants (MUTANT_SAMPLES, MUTANT_MAX_STEPS)
-    make sim                                    # simulation with step_fair, writes trace.itf.json
+    make sim                                    # simulation with step_stabilized, writes trace.itf.json
     make sim MODEL=n4f1v6 MAX_STEPS=500 SAMPLES=300 SEED=0x...
     make analyze                                # trace.itf.json -> analisys.md
     make viz                                    # trace.itf.json -> trace.html, trace.shiviz.log
 
-`sim` also takes `STEP` and `INVARIANT` (defaults `step_fair`, `safety_inv`).
+`sim` also takes `STEP` and `INVARIANT` (defaults `step_stabilized`, `safety_inv`).
 
 ### Run model
 
-    quint run models.qnt --main=n4f1v20 --step=step_fair --invariant=safety_inv \
+    quint run models.qnt --main=n4f1v20 --step=step_stabilized --invariant=safety_inv \
     --max-steps=1000 --max-samples=1 --out-itf=trace.itf.json
 
 This runs the Quint simulator on a random trace and checks safety under a fair scheduler.
@@ -26,7 +26,7 @@ It’s better to set `--max-steps` > 500 so that committed blocks appear in suff
 Options:
 
 - `--main` — configuration from `models.qnt` (`n4f1v6`, `n4f1v20`, `n7f2v6`).
-- `--step` — `step_fair` (fairness assumption: a view timer fires only after the leader of the view has proposed
+- `--step` — `step_stabilized` (fairness assumption: a view timer fires only after the leader of the view has proposed
   and the node has processed its messages; gives commits and progress)
   or `step` (timers fire at any time, for safety without any timing assumption).
 - `--invariant` — `safety_inv` combines all safety invariants; any single invariant from `main.qnt` can be used instead.
@@ -43,7 +43,7 @@ run many traces and skip the trace output:
 
 - `--max-samples` — the more traces, the wider the coverage; the run stops at the first violation.
 - `--verbosity=1` prints only the verdict, without dumping a trace.
-- Use `--step=step` for safety without any timing assumption, `--step=step_fair` to check safety on traces with many commits.
+- Use `--step=step` for safety without any timing assumption, `--step=step_stabilized` to check safety on traces with many commits.
 - To see which invariant failed, pass them separately: `--invariants agreement_inv lock_protection_inv ...`.
 - On a violation, rerun with the printed `--seed`, `--max-samples=1` and `--out-itf=trace.itf.json`
   to get the counterexample, then analyze it as below.
@@ -108,7 +108,7 @@ Runs the scenario tests from `scenarios_test.qnt`: deterministic runs where ever
 - `--match=happyPathTest` — run one test (a substring or a regex over the `run` names).
 - `--verbosity=3` — print the steps before a failed `expect`.
 - `--out-itf=out_{test}_{seq}.itf.json` — save the trace of every test.
-  Variables in these traces are prefixed (`scenariosTest::main::nodes`), so `tools/analyze.py` does not read them yet.
+  Variables in these traces may be prefixed (`scenariosTest::main::nodes_states`); the analysis tools read the variable name after the prefix.
 
 By default `quint test` runs every `run` whose name ends with `Test`; helpers like `happy_view` are not tests.
 

@@ -38,8 +38,8 @@ module driver {
     {
       consensus: init_consensus(id, genesis, genesis_qc),
       pacemaker: init_pacemaker(id, genesis_qc),
-      collector: { generic_collectors: Map(), timeout_collectors: Map() },
-      keeper: empty_keeper,
+      collector: init_collector,
+      keeper: init_keeper,
     }
 
   pure def apply_driver(d: Driver, kv: KVStorage, input: DriverInput): DriverResult =

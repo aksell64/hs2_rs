@@ -121,7 +121,7 @@ def add_byzantine_setup(spec: Path, mutant: dict) -> None:
     text = main.read_text().rstrip()
     assert text.endswith("}")
     main.write_text(text[:-1] + f"""
-  val {DEVIATION_WITNESS} = BYZANTINE.exists(id => nodes.get(id).driver.consensus.deviations > 0)
+  val {DEVIATION_WITNESS} = BYZANTINE.exists(id => nodes_states.get(id).driver.consensus.deviations > 0)
 }}
 """)
     models = spec / "models.qnt"

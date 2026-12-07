@@ -7,11 +7,12 @@ module storage {
     committed_branch: List[Block]
   }
 
-  pure val empty_storage: KVStorage = {
-    block_by_hash: Map(),
-    cert_by_view: Map(),
-    committed_branch: [],
-  }
+  pure def init_storage: KVStorage =
+    {
+      block_by_hash: Map(),
+      cert_by_view: Map(),
+      committed_branch: [],
+    }
 
   pure def get_block_by_hash(kv: KVStorage, hash: Hash): Option[Block] =
     if (kv.block_by_hash.keys().contains(hash))

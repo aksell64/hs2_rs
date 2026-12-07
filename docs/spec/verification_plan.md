@@ -1,7 +1,7 @@
 # План верификации Quint-модели
 
 Что уже проверяется: safety-инварианты `safety_inv` (agreement, монотонность lock / voted_view / high_qc /
-exec_height, один QC на view, lock protection, certified extends justify) на симуляциях `step` и `step_fair`.
+exec_height, один QC на view, lock protection, certified extends justify) на симуляциях `step` и `step_stabilized`.
 
 Ниже — что ещё нужно проверить, и как.
 
@@ -21,7 +21,7 @@ exec_height, один QC на view, lock protection, certified extends justify) 
 
 2. **Ограниченная liveness как инвариант в симуляторе.**
    «В конце концов» заменяется на «не дольше N шагов»: ghost-счётчик шагов с последнего события и инвариант
-   вида `steps_since_commit < N` в режиме `step_fair`. Не доказательство, но залипания (как было с лидером
+   вида `steps_since_commit < N` в режиме `step_stabilized`. Не доказательство, но залипания (как было с лидером
    в Case 2) симулятор находит трассой.
 
 3. **Свидетели и статистика (`--witnesses`).**
@@ -76,7 +76,7 @@ exec_height, один QC на view, lock protection, certified extends justify) 
 
 ---
 
-## 4. Ограниченная liveness при справедливом планировщике (`step_fair`)
+## 4. Ограниченная liveness при справедливом планировщике (`step_stabilized`)
 
 - [ ] два подряд честных лидера ⇒ коммит за N шагов;
 - [ ] все честные узлы приходят в один view за N шагов (view sync);
@@ -100,7 +100,7 @@ exec_height, один QC на view, lock protection, certified extends justify) 
 - [ ] таймаут и Case 2: лидер view 4 византийский, реплики уходят по таймерам, wish → TC, лидер view 5
   в Case 2 ждёт статусы и предлагает на максимальном QC (первый тест пейсмейкера);
 - [ ] TC доставлен ровно одному узлу → ретрансляция;
-- [ ] пропущенный блок: `MissingBlock` → `sync_step` → `BlockSynced` (сейчас покажет, что `BlockSynced` игнорируется);
+- [ ] пропущенный блок: `MissingBlock` → `synchronize_node` → `BlockSynced` (сейчас покажет, что `BlockSynced` игнорируется);
 - [ ] эквивокация лидера в одном view;
 - [ ] лидер в Case 1 без кворума;
 - [ ] догоняющий узел не успевает со статусом в Case 2.
@@ -118,12 +118,12 @@ exec_height, один QC на view, lock protection, certified extends justify) 
 Сделано:
 
 - `vote_past_lock` — византиец голосует мимо лока. Держится, но почти вхолостую:
-  отклонение в 1–6 трассах из 300 в `step`, 0 в `step_fair`;
+  отклонение в 1–6 трассах из 300 в `step`, 0 в `step_stabilized`;
 - счётчик отклонений: ghost-поле `c.deviations` и свидетель `deviation_witness` (число трасс с отклонением);
 - `propose_old_qc` — византийский лидер строит блок на genesis QC вместо `high_qc`. Отклоняется почти в каждой
-  трассе (299 из 300), safety держится в `step`, `step_fair` и вместе с `vote_past_lock`;
+  трассе (299 из 300), safety держится в `step`, `step_stabilized` и вместе с `vote_past_lock`;
 - `silent` — византиец всё обрабатывает, но ничего не отправляет (в `sm.qnt`). Safety держится, коммиты в
-  `step_fair` идут;
+  `step_stabilized` идут;
 - `tail_fork` — византийский лидер v+1 строит на QC(v−1) вместо QC(v). Форк получает QC
   (`tail_fork_witness`) в 276 трассах из 300; safety держится. Без атаки, при всех честных, tail-fork
   бывает в ~24 трассах из 300 — из-за модели таймеров (§8);
@@ -151,7 +151,7 @@ exec_height, один QC на view, lock protection, certified extends justify) 
 - сеть FIFO: перестановки сообщений не исследуются;
 - нет перезапуска узла (восстановление `qc_lock` и `voted_view`);
 - `BlockSynced` не обрабатывается, предложение с неизвестным родителем отбрасывается вместе с его QC;
-- `step_fair` допускает tail-fork без византийцев: следующий лидер может уйти по таймеру из v, не дождавшись
+- `step_stabilized` допускает tail-fork без византийцев: следующий лидер может уйти по таймеру из v, не дождавшись
   голосов, а lock-таймер срабатывает без учёта P_pc + Δ; тогда он предлагает на QC(v−1), а QC(v) собирается позже;
 - `protocol.md` расходится с моделью: убран `onHeardAll`, добавлена буферизация будущих предложений,
   допущение `P_pc + Δ < τ`.

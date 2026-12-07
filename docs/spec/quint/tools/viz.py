@@ -168,7 +168,10 @@ def export(trace, source):
             if key not in qcs:
                 qcs[key] = dict(qc(q), step=i)
         nodes = nodes_of(s)
-        syncs = {num(k): v for k, v in entries(var(s, 'syncs'))} if var(s, 'syncs') else {}
+        raw_blocksyncs = var(s, 'blocksyncs')
+        if raw_blocksyncs is None:
+            raw_blocksyncs = var(s, 'syncs')
+        blocksyncs = {num(k): v for k, v in entries(raw_blocksyncs)} if raw_blocksyncs else {}
         action = s.get('mbt::actionTaken', 'init' if i == 0 else '?')
         picks = picks_of(s)
         actor = num(picks['id']) if 'id' in picks else None
@@ -176,7 +179,7 @@ def export(trace, source):
             'action': action,
             'actor': actor,
             'label': describe(states[i - 1], s) if i > 0 else 'initial state',
-            'nodes': {str(k): node_state(v, syncs.get(k)) for k, v in nodes.items()},
+            'nodes': {str(k): node_state(v, blocksyncs.get(k)) for k, v in nodes.items()},
             'inbox': {str(num(k)): [fmt(p) for p in v] for k, v in entries(var(s, 'net')['inbox'])},
         }
         if i > 0:

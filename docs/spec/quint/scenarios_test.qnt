@@ -10,29 +10,29 @@ module scenariosTest {
   import main(committee_size = 4, FAULTY = Set(0), BYZANTINE = Set(), MAX_VIEW = 6, FAULTY_PERCENT = 0, TIMER_PERCENT = 0).* from "./main"
 
   action unchanged: bool = all {
-    nodes' = nodes,
-    prev_nodes' = nodes,
+    nodes_states' = nodes_states,
+    prev_nodes_states' = nodes_states,
     net' = net,
     qc_views' = qc_views,
     all_qcs' = all_qcs,
-    syncs' = syncs,
+    blocksyncs' = blocksyncs,
   }
 
   action inject(receiver: NodeID, packet: Packet): bool = all {
-    nodes' = nodes.put(receiver, push_to_queue(nodes.get(receiver), packet_to_input(packet))),
-    prev_nodes' = nodes,
+    nodes_states' = nodes_states.put(receiver, push_to_queue(nodes_states.get(receiver), packet_to_input(packet))),
+    prev_nodes_states' = nodes_states,
     net' = net,
     qc_views' = qc_views,
     all_qcs' = all_qcs,
-    syncs' = syncs,
+    blocksyncs' = blocksyncs,
   }
 
-  def view_of(id: NodeID): View = nodes.get(id).driver.pacemaker.cur_view
-  def voted_of(id: NodeID): View = nodes.get(id).driver.consensus.voted_view
-  def high_qc_of(id: NodeID): CertifiedBlock = nodes.get(id).driver.pacemaker.get_high_qc()
-  def lock_of(id: NodeID): CertifiedBlock = nodes.get(id).driver.consensus.qc_lock
+  def view_of(id: NodeID): View = nodes_states.get(id).driver.pacemaker.cur_view
+  def voted_of(id: NodeID): View = nodes_states.get(id).driver.consensus.voted_view
+  def high_qc_of(id: NodeID): CertifiedBlock = nodes_states.get(id).driver.pacemaker.get_high_qc()
+  def lock_of(id: NodeID): CertifiedBlock = nodes_states.get(id).driver.consensus.qc_lock
 
-  // safety_inv contains transition invariants that compare with prev_nodes, i.e. only with
+  // safety_inv contains transition invariants that compare with prev_nodes_states, i.e. only with
   // the previous state, so it is checked after every step.
   run checked_step(id: NodeID): bool =
     apply_step(id).expect(safety_inv)
@@ -180,14 +180,14 @@ module scenariosTest {
       .expect(CORRECT.forall(id => view_of(id) == 4 and high_qc_of(id) == EPOCH_BOUNDARY_QC))
       // Drain self-delivery and duplicates to check that rebroadcasting terminates.
       .then(CORRECT.size().reps(_ => checked_step(1).then(checked_step(2)).then(checked_step(3))))
-      .expect(CORRECT.forall(id => not(has_messages(id)) and view_of(id) == 4))
+      .expect(CORRECT.forall(id => not(has_pending_inputs(id)) and view_of(id) == 4))
 
   def proposal(proposer: NodeID, version: int, view: View, justify: CertifiedBlock): Proposal =
     {
       block: {
         hash: block_variant_hash(view, proposer, version),
         parent: justify.block,
-        height: all_blocks(nodes).get(justify.block).height + 1,
+        height: all_blocks(nodes_states).get(justify.block).height + 1,
         justify: justify,
       },
       view: view,
@@ -209,7 +209,7 @@ module scenariosTest {
       .expect(voted_of(1) == 3)
       .expect(lock_of(1).view == 2)
       // The fake block reached update: blocks are stored only together with update.
-      .expect(nodes.get(1).kv.block_by_hash.keys().contains(block_variant_hash(3, 3, 1)))
+      .expect(nodes_states.get(1).kv.block_by_hash.keys().contains(block_variant_hash(3, 3, 1)))
 
   // After view 1 n2 holds QC(1) and has broadcast Proposal(v2). The faulty n0 sends n1 its own
   // proposal for view 2 built on the same QC(1), although the leader of view 2 is n2. n1 handles
@@ -241,7 +241,7 @@ module scenariosTest {
       .then(3.reps(_ => checked_step(1)))
       // The fake block was handled in view 3: it is stored, and n1 did not vote for it.
       .expect(view_of(1) == 3)
-      .expect(nodes.get(1).kv.block_by_hash.keys().contains(block_variant_hash(3, 3, 1)))
+      .expect(nodes_states.get(1).kv.block_by_hash.keys().contains(block_variant_hash(3, 3, 1)))
       .expect(voted_of(1) == 2)
       .then(checked_step(1))
       .expect(voted_of(1) == 3)
@@ -251,7 +251,7 @@ module scenariosTest {
     { sender: sender, msg: VoteMsg({ view: view, block: block }) }
 
   def stored(id: NodeID, hash: Hash): bool =
-    nodes.get(id).kv.block_by_hash.keys().contains(hash)
+    nodes_states.get(id).kv.block_by_hash.keys().contains(hash)
 
   pure val SYNC_BLOCK_1 = create_leaf(block_hash(1, 1), GENESIS.hash, GENESIS_QC, 1)
   pure val SYNC_QC_1: CertifiedBlock = {
@@ -280,7 +280,7 @@ module scenariosTest {
         }))
       val input = NewQC(EPOCH_BOUNDARY_QC)
       val waiting = apply_driver(started.driver, started.kv, input)
-      val fetched = serve_requests({ requested: Set(SYNC_BLOCK_3.hash) }, waiting.kv, SYNC_SOURCE)
+      val fetched = process_blocksync({ requested: Set(SYNC_BLOCK_3.hash) }, waiting.kv, SYNC_SOURCE)
       val processed = fetched.inputs.foldl(waiting, (acc, event) => apply_driver(acc.driver, acc.kv, event))
       val resumed = apply_driver(processed.driver, processed.kv, input)
       all {
@@ -309,7 +309,7 @@ module scenariosTest {
     }))
     val input = NewStatus({ sender: 2, qc: SYNC_QC_2, view: 4 })
     val waiting = apply_driver(started.driver, started.kv, input)
-    val fetched = serve_requests({ requested: Set(SYNC_BLOCK_2.hash) }, waiting.kv, SYNC_SOURCE)
+    val fetched = process_blocksync({ requested: Set(SYNC_BLOCK_2.hash) }, waiting.kv, SYNC_SOURCE)
     val processed = fetched.inputs.foldl(waiting, (acc, event) => apply_driver(acc.driver, acc.kv, event))
     val resumed = apply_driver(processed.driver, processed.kv, input)
     all {
@@ -333,7 +333,7 @@ module scenariosTest {
     val fork = create_leaf(block_variant_hash(3, 3, 1), SYNC_BLOCK_1.hash, SYNC_QC_1, 2)
     val qc = EPOCH_BOUNDARY_QC.with("block", fork.hash)
     val waiting = apply_driver(known.driver, known.kv, NewQC(qc))
-    val fetched = serve_requests({ requested: Set(fork.hash) }, waiting.kv, SYNC_SOURCE.put(fork.hash, fork))
+    val fetched = process_blocksync({ requested: Set(fork.hash) }, waiting.kv, SYNC_SOURCE.put(fork.hash, fork))
     val processed = apply_driver(waiting.driver, waiting.kv, BlockSynced(fork))
     val resumed = apply_driver(processed.driver, processed.kv, NewQC(qc))
     all {
@@ -396,8 +396,8 @@ module scenariosTest {
       .expect(not(stored(3, h1)))
       .expect(not(stored(3, h2)))
       .expect(has_sync_requests(3))
-      .expect(nodes.get(3).driver.keeper.by_block.keys() == Set(h1))
-      .then(sync_step(3))
+      .expect(nodes_states.get(3).driver.keeper.by_block.keys() == Set(h1))
+      .then(synchronize_node(3))
       .then(checked_step(3))
       .expect(stored(3, h1))
       .expect(view_of(3) == 1)
@@ -405,7 +405,7 @@ module scenariosTest {
       .expect(stored(3, h2))
       .expect(view_of(3) == 2)
       .expect(voted_of(3) == 2)
-      .expect(nodes.get(3).driver.keeper.by_block.keys() == Set())
+      .expect(nodes_states.get(3).driver.keeper.by_block.keys() == Set())
 
   run leaderProposesAfterSyncTest =
     val h1 = block_hash(1, 1)
@@ -416,7 +416,7 @@ module scenariosTest {
       .then(inject(2, vote_packet(1, 1, h1)))
       .then(inject(2, vote_packet(3, 1, h1)))
       .then(5.reps(_ => checked_step(2)))
-      .expect(nodes.get(2).driver.keeper.by_block.get(h1) == [NewQC({
+      .expect(nodes_states.get(2).driver.keeper.by_block.get(h1) == [NewQC({
         certificate: { signature: QuorumCert(Set(0, 1, 3)) }, block: h1, view: 1
       })])
       .expect(view_of(2) == 1)
@@ -424,8 +424,8 @@ module scenariosTest {
       .expect(not(stored(2, h1)))
       .expect(not(leader_finished(2)))
       .expect(has_sync_requests(2))
-      .expect(nodes.get(2).driver.keeper.by_block.keys() == Set(h1))
-      .then(sync_step(2))
+      .expect(nodes_states.get(2).driver.keeper.by_block.keys() == Set(h1))
+      .then(synchronize_node(2))
       .then(checked_step(2))
       .expect(stored(2, h1))
       .expect(not(leader_finished(2)))
@@ -433,6 +433,6 @@ module scenariosTest {
       .expect(view_of(2) == 2)
       .expect(high_qc_of(2).view == 1)
       .expect(leader_finished(2))
-      .expect(nodes.get(2).driver.keeper.by_block.keys() == Set())
+      .expect(nodes_states.get(2).driver.keeper.by_block.keys() == Set())
       .expect(net.inbox.get(3).select(p => p.msg == ProposalMsg(proposal(2, 0, 2, high_qc_of(2)))).length() == 1)
 }

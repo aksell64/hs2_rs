@@ -30,7 +30,7 @@
    inbox: NodeID -> (NodeID -> List[Packet]), apply_step(id, from) с nondet from среди отправителей
    с непустой очередью (как TCP-соединение на пира). Сейчас родитель всегда приходит раньше потомка,
    и MissingBlock/BlockSynced в симуляциях не срабатывают (n4f1v20: 0 запросов за 1000 шагов).
-   Затронет network.qnt, sm.qnt (pop_from_network), main.qnt (has_messages, step/step_fair/step_happy),
+   Затронет network.qnt, sm.qnt (pop_from_network), main.qnt (has_pending_inputs, step/step_stabilized/step_stabilized_honest),
    scenarios_test.qnt (apply_step), tools/analyze.py (inbox_of), MBT-обвязку (ящики по отправителям,
    SpecNet). В Rust нужен мок сети с перестановкой между отправителями, иначе e2e тоже не задевает
    blocksync.
@@ -52,7 +52,7 @@
    выполняются после BlockSynced.
 11) Оптимизация: сохранять устаревшие предложения через RejectVote (on_receive_proposal) и снимать
    отложенные действия при любом StoreBlock, а не только на BlockSynced. Экономит запрос sync и Δ.
-   Делать только вместе: serve_requests в blocksync.qnt молча снимает запрос, если блок уже есть,
+   Делать только вместе: process_blocksync в blocksync.qnt молча снимает запрос, если блок уже есть,
    и без снятия при StoreBlock отложенное действие зависнет.
 12) Рассылать QC при первом входе в эпоху по QC для синхронизации входа всех честных узлов.
 13) Выбрать длину эпохи, гарантирующую существование $\operatorname{commitView}$ в каждой эпохе

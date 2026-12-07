@@ -6,8 +6,11 @@ module keeper {
     by_block: Hash -> List[a],
   }
 
-  pure val empty_keeper: InputKeeper[a] =
-    { by_view: Map(), by_block: Map() }
+  pure def init_keeper: InputKeeper[a] =
+    {
+      by_view: Map(),
+      by_block: Map(),
+    }
 
   pure def buffer_for_view(k: InputKeeper[a], view: View, input: a): InputKeeper[a] =
     val waiting = if (k.by_view.keys().contains(view)) k.by_view.get(view) else []

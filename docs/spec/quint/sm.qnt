@@ -43,6 +43,21 @@ module state_machine {
         net: net.with("inbox", net.inbox.put(state.node_id, inbox.tail())),
       }
 
+  pure def pop_from_network_by_index(
+    state: NodeState,
+    net: Network,
+    index: int
+  ): { input: Option[DriverInput], net: Network } =
+    val inbox = if (net.inbox.keys().contains(state.node_id)) net.inbox.get(state.node_id) else []
+    if (inbox.length() == 0)
+      { input: None, net: net }
+    else
+      val remaining = inbox.slice(0, index).concat(inbox.slice(index + 1, inbox.length()))
+      {
+        input: Some(packet_to_input(inbox.nth(index))),
+        net: net.with("inbox", net.inbox.put(state.node_id, remaining)),
+      }
+
   pure def push_to_queue(state: NodeState, input: DriverInput): NodeState =
     state.with("queue", state.queue.append(input))
 
@@ -76,10 +91,11 @@ module state_machine {
         val res = apply_driver(popped.state.driver, popped.state.kv, input)
         val updated = popped.state.with("driver", res.driver).with("kv", res.kv)
         val replayed = res.replay.foldl(updated, push_to_queue_front)
-        val timed = res.timers.foldl(replayed, apply_timer)
+        val applied_state = res.timers.foldl(replayed, apply_timer)
+        val applied_network = res.net.foldl(received.net, (acc_net, env) => send(acc_net, state.node_id, env.to, env.msg))
         {
-          state: timed,
-          net: res.net.foldl(received.net, (acc, env) => send(acc, state.node_id, env.to, env.msg)),
+          state: applied_state,
+          net: applied_network,
           sync: res.sync,
         }
       | None => { state: popped.state, net: received.net, sync: [] }

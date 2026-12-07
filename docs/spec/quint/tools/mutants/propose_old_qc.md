@@ -9,7 +9,7 @@ step: step
 
 `consensus.qnt`, `on_propose`: a Byzantine leader builds its block on the genesis QC instead of `high_qc`.
 
-Status: success; deviates in almost every trace (299 of 300), also with `step_fair` and together with `vote_past_lock`.
+Status: success; deviates in almost every trace (299 of 300), also with `step_stabilized` and together with `vote_past_lock`.
 
 ```diff
 --- consensus.qnt

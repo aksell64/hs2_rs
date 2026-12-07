@@ -31,7 +31,7 @@ jobs:
         with:
           python-version: "3.12"
       - run: npm install -g @informalsystems/quint@0.32.0
-      - run: make sim STEP=step_fair MODEL=${{ inputs.model }} MAX_STEPS=${{ inputs.max_steps }} SAMPLES=${{ inputs.samples }} SEED=${{ inputs.seed }}
+      - run: make sim STEP=step_stabilized MODEL=${{ inputs.model }} MAX_STEPS=${{ inputs.max_steps }} SAMPLES=${{ inputs.samples }} SEED=${{ inputs.seed }}
       - if: always() && hashFiles('docs/spec/quint/trace.itf.json') != ''
         run: make analyze viz
       - if: always()

@@ -7,7 +7,7 @@ use world::World;
 #[quint_run(
     spec = "../docs/spec/quint/models.qnt",
     main = "n4f0v20",
-    step = "step_happy",
+    step = "step_stabilized_honest",
     max_samples = 5,
     max_steps = 200
 )]

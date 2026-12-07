@@ -85,7 +85,7 @@ impl Driver for World {
             apply_step(id: u32) => self.apply_step(NodeID::from(id))?,
             fire_view_timer(id: u32) => self.fire_view_timer(NodeID::from(id))?,
             fire_lock_timer(id: u32) => self.fire_lock_timer(NodeID::from(id))?,
-            sync_step => bail!("blocksync is not wired yet"),
+            synchronize_node => bail!("blocksync is not wired yet"),
         })
     }
 }

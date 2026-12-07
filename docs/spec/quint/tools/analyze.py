@@ -66,7 +66,10 @@ def signers(cert):
 
 
 def nodes_of(state):
-    return {num(k): v for k, v in entries(var(state, 'nodes'))}
+    nodes = var(state, 'nodes_states')
+    if nodes is None:
+        nodes = var(state, 'nodes')
+    return {num(k): v for k, v in entries(nodes)}
 
 
 def inbox_of(state):

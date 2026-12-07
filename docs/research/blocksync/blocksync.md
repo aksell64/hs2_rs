@@ -145,14 +145,14 @@ With this contract the driver never sees a block whose parent is unknown, and th
 - `blocksync.qnt` — a demonstration client:
   - `BlockSync = { requested: Set[Hash] }`;
   - `request_block(bs, hash)` records a request;
-  - `serve_requests(bs, kv, source)` returns the missing chain for every request it can satisfy as a list of
+  - `process_blocksync(bs, kv, source)` returns the missing chain for every request it can satisfy as a list of
     `BlockSynced` inputs, bottom-up, and drops the satisfied requests.
 - `main.qnt`:
-  - `var syncs: NodeID -> BlockSync` — one client per correct node;
+  - `var blocksyncs: NodeID -> BlockSync` — one client per correct node;
   - `apply_step` routes `MissingBlock(hash)` from the step result into `request_block`;
-  - `sync_step(id)` calls `serve_requests` and pushes the resulting inputs to the **front** of the node
+  - `synchronize_node(id)` calls `process_blocksync` and pushes the resulting inputs to the **front** of the node
     queue, so synced blocks are handled before regular messages (as Malachite's priority sync buffers);
-  - `sync_step` is part of `step`, `step_fair` and `step_happy`.
+  - `synchronize_node` is part of `step`, `step_stabilized` and `step_stabilized_honest`.
 
 `source` is the union of all correct nodes' storages. This is a **demonstration of the problem blocksync
 solves**, not a protocol: a block is "fetched" as soon as any correct node has it. There are no requests,
