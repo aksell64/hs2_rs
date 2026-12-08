@@ -26,7 +26,7 @@ Event-driven Chained HotStuff-2 (for replica u)
 //         votedView = 0; curView = 0; scheduledEpoch = ⊥;
 //         startup: ViewTimerFired(0) fires immediately at every node → advanceView(1)
 //
-//   verifyQC(qc)          — qc contains n−f valid shares for ⟨qc.node, qc.viewNumber⟩
+//   verifyQC(qc)          — qc contains n−f valid shares for ⟨qc.block, qc.viewNumber⟩
 //   verifyTC(tc)          — tc contains 2f+1 valid wish shares for tc.view
 //   verifyShare(σ, msg, p) — σ is a valid share from p for msg
 
@@ -37,7 +37,7 @@ upon NewProposal(proposalMsg_v(generic, b_new, view))
     if ¬verifyQC(b_new.justify) then return
     onReceiveQC(b_new.justify)
     if view ≠ curView then return
-    if b_new.justify.node ≠ b_new.parent then return
+    if b_new.justify.block ≠ b_new.parent then return
     if b_new.height ≠ b_new.parent.height + 1 then return
     if votedView < curView
        ∧ b_new.justify.viewNumber ≥ qc_lock.viewNumber then
@@ -57,7 +57,7 @@ upon NewVote(m = voteMsg_v(generic, b, view))
 procedure update(b*)
     // The caller must invoke onReceiveQC(b*.justify) BEFORE update.
     // update handles only locking and commits; it does not advance views.
-    b' ← b*.justify.node ; b ← b'.justify.node
+    b' ← b*.justify.block ; b ← b'.justify.block
     if b*.justify.viewNumber > qc_lock.viewNumber then
         b_lock ← b'; qc_lock ← b*.justify
     if b'.parent = b
@@ -75,7 +75,7 @@ procedure tryPropose()
     onPropose(cmd)
 
 procedure onPropose(cmd)
-    b_new ← createLeaf(qc_high.node, cmd, qc_high, qc_high.node.height + 1)
+    b_new ← createLeaf(qc_high.block, cmd, qc_high, qc_high.block.height + 1)
     broadcast(proposalMsg_u(generic, b_new, curView))
 
 function createLeaf(parent, cmd, qc, height)
