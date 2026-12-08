@@ -1,11 +1,12 @@
 # no_lock_check_vs_old_qc
 
+```yaml
 expect: violation
 byzantine: 3
 committee_size: 4
-max_view: 20
 invariant: lock_protection_inv
 step: step
+```
 
 `no_lock_check` on all nodes and `propose_old_qc` on the Byzantine node.
 

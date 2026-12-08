@@ -1,11 +1,12 @@
 # equivocate
 
+```yaml
 expect: safe
 byzantine: 3
 committee_size: 4
-max_view: 20
 invariant: safety_inv
 step: step
+```
 
 `driver.qnt`, `on_propose_request`: a Byzantine leader sends every node two blocks of its view (hash versions 0 and 1) instead of one broadcast; even nodes get version 0 first, odd nodes version 1 first.
 

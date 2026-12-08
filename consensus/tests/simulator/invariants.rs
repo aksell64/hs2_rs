@@ -1,5 +1,5 @@
-use crate::simulator::dsl::VirtualClock;
-use crate::simulator::simulator::Context;
+use crate::dsl::VirtualClock;
+use crate::simulator::Context;
 use anyhow::{Context as _, Result, ensure};
 use hotstuff_consensus::mocks::scheme::{TestCommand, TestDigest, TestScheme};
 use hotstuff_consensus::storage::ReadStorage;

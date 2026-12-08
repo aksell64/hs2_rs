@@ -1,7 +1,9 @@
 # lock_any
 
+```yaml
 expect: violation
 test: lockNeverDecreasesTest
+```
 
 `consensus.qnt`, `update`: the lock moves to any justify, even a lower one.
 

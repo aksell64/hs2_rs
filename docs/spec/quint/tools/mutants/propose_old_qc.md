@@ -1,11 +1,12 @@
 # propose_old_qc
 
+```yaml
 expect: safe
 byzantine: 3
 committee_size: 4
-max_view: 20
 invariant: safety_inv
 step: step
+```
 
 `consensus.qnt`, `on_propose`: a Byzantine leader builds its block on the genesis QC instead of `high_qc`.
 

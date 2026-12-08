@@ -3,7 +3,7 @@
 This simulator is a deterministic simulation testing (DST) harness for checking the safety and liveness of the Rust consensus implementation. It runs replicas under virtual time, scheduling message delivery, block synchronization, and timer expiration without relying on wall-clock time. Scenarios control network delays, Byzantine behavior, and node failures and recovery; randomized choices are seeded so that a scenario can be reproduced. For example, run the equivocation scenario from the repository root:
 
 ```bash
-cargo test -p hotstuff-consensus --features testing --test e2e --release simulator::scenarios::equivocation_test -- --exact --nocapture
+cargo test -p hotstuff-consensus --features dst --test simulator --release scenarios::equivocation_test -- --exact --nocapture
 ```
 
 ## Writing tests
@@ -53,7 +53,7 @@ The browser viewer shows the message timeline, block tree, QCs, commits, and rep
 Runs with `verbose = true` save traces under `target/tmp/traces/`. To record a specific run, set the seed and scenario in the existing `replay_seed` test, using `replay(seed, equivocation)` for example, then run:
 
 ```bash
-cargo test -p hotstuff-consensus --features testing --test e2e --release simulator::scenarios::replay_seed -- --exact --nocapture
+cargo test -p hotstuff-consensus --features dst --test simulator --release scenarios::replay_seed -- --exact --nocapture
 ```
 
 Run the `python3 ... --serve` command printed under `Open trace`. It starts a local HTTP server and opens the viewer in a browser. Press `Ctrl+C` to stop the server.

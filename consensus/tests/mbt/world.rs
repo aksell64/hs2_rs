@@ -82,7 +82,7 @@ impl Driver for World {
     fn step(&mut self, step: &Step) -> Result {
         switch!(step {
             init => self.init()?,
-            apply_step(id: u32) => self.apply_step(NodeID::from(id))?,
+            apply_step(id: u32, packet_index: usize) => self.apply_step(NodeID::from(id), packet_index)?,
             fire_view_timer(id: u32) => self.fire_view_timer(NodeID::from(id))?,
             fire_lock_timer(id: u32) => self.fire_lock_timer(NodeID::from(id))?,
             synchronize_node => bail!("blocksync is not wired yet"),
@@ -143,9 +143,13 @@ impl World {
         Ok(())
     }
 
-    fn apply_step(&mut self, id: NodeID) -> Result {
+    fn apply_step(&mut self, id: NodeID, packet_index: usize) -> Result {
         let node = self.nodes.get_mut(&id).context("node is not running")?;
-        if let Some((sender, bytes)) = self.inbox.get_mut(&id).and_then(VecDeque::pop_front) {
+        let inbox = self.inbox.get_mut(&id).context("node is not running")?;
+        if !inbox.is_empty() {
+            let (sender, bytes) = inbox
+                .remove(packet_index)
+                .context("network packet index out of bounds")?;
             node.add_event_to_queue(decode(&bytes)?.into_event(sender));
         }
         let Some(effects) = node.apply_next()? else {

@@ -79,25 +79,19 @@ module state_machine {
     }
 
   pure def apply_state(state: NodeState, net: Network): StepResult =
-    val received = pop_from_network(state, net)
-    val queued =
-      match received.input {
-        | Some(input) => push_to_queue(state, input)
-        | None => state
-      }
-    val popped = pop_from_queue(queued)
+    val popped = pop_from_queue(state)
     match popped.input {
       | Some(input) =>
         val res = apply_driver(popped.state.driver, popped.state.kv, input)
         val updated = popped.state.with("driver", res.driver).with("kv", res.kv)
         val replayed = res.replay.foldl(updated, push_to_queue_front)
         val applied_state = res.timers.foldl(replayed, apply_timer)
-        val applied_network = res.net.foldl(received.net, (acc_net, env) => send(acc_net, state.node_id, env.to, env.msg))
+        val applied_network = res.net.foldl(net, (acc_net, env) => send(acc_net, state.node_id, env.to, env.msg))
         {
           state: applied_state,
           net: applied_network,
           sync: res.sync,
         }
-      | None => { state: popped.state, net: received.net, sync: [] }
+      | None => { state: popped.state, net: net, sync: [] }
     }
 }

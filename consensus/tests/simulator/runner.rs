@@ -1,5 +1,5 @@
-use crate::simulator::adversary::{Adversary, DeliveryPolicy, StableDelay};
-use crate::simulator::simulator::{Context, GlobalState, ManualClock, NodeStorage, Simulator};
+use crate::adversary::{Adversary, DeliveryPolicy, StableDelay};
+use crate::simulator::{Context, GlobalState, ManualClock, NodeStorage, Simulator};
 use anyhow::{Context as _, Result, bail, ensure};
 use hotstuff_types::node::NodeID;
 use std::fmt::Debug;

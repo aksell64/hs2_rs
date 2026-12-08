@@ -7,7 +7,7 @@ module scenariosTest {
   import pacemaker.* from "./pacemaker"
   import invariants.* from "./invariants"
   import blocksync.* from "./blocksync"
-  import main(committee_size = 4, FAULTY = Set(0), BYZANTINE = Set(), MAX_VIEW = 6, FAULTY_PERCENT = 0, TIMER_PERCENT = 0).* from "./main"
+  import main(committee_size = 4, FAULTY = Set(0), BYZANTINE = Set(), FAULTY_PERCENT = 0, TIMER_PERCENT = 0).* from "./main"
 
   action unchanged: bool = all {
     nodes_states' = nodes_states,
@@ -35,11 +35,11 @@ module scenariosTest {
   // safety_inv contains transition invariants that compare with prev_nodes_states, i.e. only with
   // the previous state, so it is checked after every step.
   run checked_step(id: NodeID): bool =
-    apply_step(id).expect(safety_inv)
+    apply_step(id, false).expect(safety_inv)
 
   // A step of `id` that turns into a no-op once the leader of view v has proposed.
   action step_until_proposed(id: NodeID, v: View): bool =
-    if (leader_finished(v)) unchanged else apply_step(id)
+    if (leader_finished(v)) unchanged else apply_step(id, false)
 
   run round_until_proposed(v: View): bool =
     step_until_proposed(1, v).expect(safety_inv)
@@ -219,11 +219,11 @@ module scenariosTest {
     init
       .then(happy_view(1))
       .then(inject(1, { sender: 0, msg: ProposalMsg(proposal(0, 1, 2, high_qc_of(2))) }))
-      .then(apply_step(1))
+      .then(apply_step(1, false))
       .expect(voted_of(1) == 1)
       .expect(view_of(1) == 1)
       .expect(high_qc_of(1).view == 0)
-      .then(apply_step(1))
+      .then(apply_step(1, false))
       .expect(voted_of(1) == 2)
       .expect(view_of(1) == 2)
 

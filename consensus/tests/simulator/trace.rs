@@ -1,4 +1,4 @@
-use crate::simulator::viewer::{self, ViewerTrace};
+use crate::viewer::{self, ViewerTrace};
 use hotstuff_consensus::mocks::scheme::{TestCommand, TestScheme};
 use hotstuff_consensus::network::message::{Message, Recipient};
 use hotstuff_consensus::sm::Effects;

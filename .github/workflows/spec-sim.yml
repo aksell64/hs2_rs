@@ -5,7 +5,7 @@ on:
     inputs:
       model:
         description: Model from models.qnt
-        default: n4f1v20
+        default: n4f1
       max_steps:
         description: Steps per trace
         default: "1000"

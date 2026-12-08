@@ -1,5 +1,5 @@
-use crate::simulator::byzantine::ByzantineProxy;
-use crate::simulator::simulator::no_effects;
+use crate::byzantine::ByzantineProxy;
+use crate::simulator::no_effects;
 use anyhow::{Context as _, Result, ensure};
 use hotstuff_consensus::mocks::kv::MemoryKV;
 use hotstuff_consensus::mocks::scheme::{TestCommand, TestDigest, TestScheme};

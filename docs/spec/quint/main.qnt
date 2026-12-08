@@ -19,13 +19,11 @@ module main {
 
   pure val RUNNING: Set[NodeID] = NODES.exclude(FAULTY)
   pure val CORRECT: Set[NodeID] = RUNNING.exclude(BYZANTINE)
-  const MAX_VIEW: View
+  // Allow generated faulty votes and proposals this many views ahead of the highest current view.
+  pure val VIEW_WINDOW: View = 2
   const FAULTY_PERCENT: int
   const TIMER_PERCENT: int
-  pure val VIEWS: Set[View] = 0.to(MAX_VIEW)
   pure val VARIANTS: Set[int] = 0.to(hash_variants - 1)
-  pure val HASHES: Set[Hash] =
-    tuples(VIEWS, NODES, VARIANTS).map(t => block_variant_hash(t._1, t._2, t._3))
 
   pure val GENESIS_QC: CertifiedBlock = {
     certificate: { signature: QuorumCert(NODES) },
@@ -43,6 +41,16 @@ module main {
 
   var qc_views: QCViewCollector
   var all_qcs: Set[CertifiedBlock]
+
+  val max_view: View =
+    nodes_states.keys().fold(0, (highest, id) =>
+      val view = nodes_states.get(id).driver.pacemaker.cur_view
+      if (view > highest) view else highest
+    )
+
+  val VIEWS: Set[View] = 0.to(max_view + VIEW_WINDOW)
+  val HASHES: Set[Hash] =
+    tuples(VIEWS, NODES, VARIANTS).map(t => block_variant_hash(t._1, t._2, t._3))
 
   pure def init_node(id: NodeID): NodeState =
     {
@@ -63,9 +71,21 @@ module main {
     blocksyncs' = RUNNING.mapBy(_ => init_blocksync),
   }
 
-  action apply_step(id: NodeID): bool =
+  action apply_step(id: NodeID, fifo_net: bool): bool = {
     val node = nodes_states.get(id)
-    val result = apply_state(node, net)
+    val inbox = net.inbox.get(id)
+    val packet_indices =
+      if (inbox.length() == 0) Set(0)
+      else if (fifo_net) Set(inbox.length() - 1)
+      else inbox.indices()
+    nondet packet_index = packet_indices.oneOf()
+    val received = pop_from_network_by_index(node, net, packet_index)
+    val queued =
+      match received.input {
+        | Some(input) => push_to_queue(node, input)
+        | None => node
+      }
+    val result = apply_state(queued, received.net)
     all {
       nodes_states' = nodes_states.put(id, result.state),
       prev_nodes_states' = nodes_states,
@@ -74,6 +94,7 @@ module main {
       all_qcs' = all_qcs.union(qcs_of(result.state)),
       blocksyncs' = blocksyncs.put(id, result.sync.foldl(blocksyncs.get(id), request_block)),
     }
+  }
 
   action synchronize_node(id: NodeID): bool =
     val node = nodes_states.get(id)
@@ -115,10 +136,10 @@ module main {
     fire_lock_timer(id),
   }
 
-  pure val faulty_votes: Set[Packet] =
+  val faulty_votes: Set[Packet] =
     tuples(FAULTY, VIEWS, HASHES).map(t => { sender: t._1, msg: VoteMsg({ view: t._2, block: t._3 }) })
 
-  pure def faulty_proposals(qcs: Set[CertifiedBlock], blocks: Hash -> Block): Set[Packet] =
+  def faulty_proposals(qcs: Set[CertifiedBlock], blocks: Hash -> Block): Set[Packet] =
     tuples(FAULTY, VIEWS, qcs, VARIANTS)
       .filter(t => leader(t._2) == t._1 and blocks.keys().contains(t._3.block))
       .map(t => {
@@ -171,7 +192,7 @@ module main {
     val candidates = candidate_nodes(dice)
     nondet id = (if (candidates.size() > 0) candidates else RUNNING).oneOf()
     any {
-      all { has_pending_inputs(id) or candidates.size() == 0, apply_step(id) },
+      all { has_pending_inputs(id) or candidates.size() == 0, apply_step(id, false) },
       all { dice < FAULTY_PERCENT, deliver_faulty(id) },
       all { dice < TIMER_PERCENT, fire_timer(id) },
       synchronize_node(id),
@@ -216,7 +237,7 @@ module main {
     val candidates = candidate_nodes_fair(dice)
     nondet id = (if (candidates.size() > 0) candidates else RUNNING).oneOf()
     any {
-      all { has_pending_inputs(id) or candidates.size() == 0, apply_step(id) },
+      all { has_pending_inputs(id) or candidates.size() == 0, apply_step(id, true) },
       all { dice < FAULTY_PERCENT, deliver_faulty(id) },
       all { view_timer_ready_stabilized(id), fire_view_timer(id) },
       fire_lock_timer(id),
@@ -228,7 +249,7 @@ module main {
     val candidates = RUNNING.filter(id => has_pending_inputs(id) or has_sync_requests(id))
     nondet id = (if (candidates.size() > 0) candidates else RUNNING).oneOf()
     any {
-      apply_step(id),
+      apply_step(id, false),
       synchronize_node(id),
     }
   }

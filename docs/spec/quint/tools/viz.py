@@ -8,7 +8,7 @@ import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from analyze import describe, entries, fmt, nodes_of, num, signers, var  # noqa: E402
+from analyze import describe, entries, fmt, nodes_of, num, received_index, signers, var  # noqa: E402
 
 VIEWER = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'viewer.html')
 MODELS = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'models.qnt')
@@ -93,7 +93,7 @@ def picks_of(state):
 
 
 class Messages:
-    """Matches sends and receives: inboxes are FIFO lists, sync_net is a set."""
+    """Matches sends and receives using recorded packet indices; sync_net is a set."""
 
     def __init__(self):
         self.all = []
@@ -106,19 +106,20 @@ class Messages:
         self.all.append(m)
         return m['id']
 
-    def net_step(self, step, actor, prev, cur, warnings):
+    def net_step(self, step, state, prev, cur, warnings):
         for r in sorted(cur):
             old, new = prev.get(r, []), cur[r]
             ids = self.inbox.setdefault(r, [])
-            k = 1 if actor == r and old and new[:len(old) - 1] == old[1:] and new[:len(old)] != old else 0
-            if new[:len(old) - k] != old[k:]:
+            index = received_index(state, r, old, new)
+            remaining = old if index is None else old[:index] + old[index + 1:]
+            if new[:len(remaining)] != remaining:
                 warnings.append(f'step {step}: inbox of {r} changed unexpectedly, matching restarted')
                 ids.clear()
                 ids.extend(self.new(step, p_sender(p), r, msg_kind(p['msg']), fmt(p['msg']), 'net') for p in new)
                 continue
-            if k:
-                self.all[ids.pop(0)]['recv'] = step
-            for p in new[len(old) - k:]:
+            if index is not None:
+                self.all[ids.pop(index)]['recv'] = step
+            for p in new[len(remaining):]:
                 ids.append(self.new(step, p_sender(p), r, msg_kind(p['msg']), fmt(p['msg']), 'net'))
 
     def sync_step(self, step, prev, cur):
@@ -186,7 +187,7 @@ def export(trace, source):
             prev = states[i - 1]
             pin = {num(k): v for k, v in entries(var(prev, 'net')['inbox'])}
             cin = {num(k): v for k, v in entries(var(s, 'net')['inbox'])}
-            msgs.net_step(i, actor if action == 'apply_step' else None, pin, cin, warnings)
+            msgs.net_step(i, s, pin, cin, warnings)
             if var(s, 'sync_net') is not None:
                 msgs.sync_step(i, var(prev, 'sync_net')['#set'], var(s, 'sync_net')['#set'])
             if action == 'deliver_faulty' and 'packet' in picks:

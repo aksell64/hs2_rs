@@ -1,12 +1,13 @@
 # no_direct_link_tail_fork
 
+```yaml
 expect: safe
 byzantine: 3
 committee_size: 4
-max_view: 20
 invariant: safety_inv
 step: step
 witnesses: tail_fork_witness, direct_link_mattered_witness
+```
 
 `tail_fork` plus the same removal of the direct-link check as in `no_direct_link_equivocate`.
 

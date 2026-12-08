@@ -87,16 +87,31 @@ def popped(old, new):
     return bool(old) and new[:len(old) - 1] == old[1:] and new[:len(old)] != old
 
 
+def received_index(state, receiver, old, new):
+    picks = state.get('mbt::nondetPicks', {})
+    picked = picks.get('packet_index', {})
+    if picked.get('tag') == 'Some':
+        actor = picks.get('id', {})
+        if state.get('mbt::actionTaken') != 'apply_step' or actor.get('tag') != 'Some':
+            return None
+        if num(actor['value']) != receiver:
+            return None
+        index = num(picked['value'])
+        return index if 0 <= index < len(old) else None
+    return 0 if popped(old, new) else None
+
+
 def describe(prev, cur):
     pn, cn = nodes_of(prev), nodes_of(cur)
     pi, ci = inbox_of(prev), inbox_of(cur)
-    if pn == cn and pi == ci:
-        return 'idle step'
     changed = [i for i in cn if cn[i] != pn[i]]
     for i in sorted(cn):
         old, new = pi.get(i, []), ci.get(i, [])
-        if popped(old, new) and i not in changed:
-            return f'node {i}: took `{fmt(old[0])}` from the network — **dropped, state unchanged**'
+        index = received_index(cur, i, old, new)
+        if index is not None and i not in changed:
+            return f'node {i}: took `{fmt(old[index])}` from the network — **dropped, state unchanged**'
+    if pn == cn and pi == ci:
+        return 'idle step'
     if not changed:
         return 'only the network changed'
     i = changed[0]
@@ -110,7 +125,8 @@ def describe(prev, cur):
     if cq[:len(pq)] == pq and len(cq) == len(pq) + 1 and p['driver'] == c['driver'] and faulty_sender(cq[-1], set(cn)):
         return f'node {i}: faulty node delivered `{fmt(cq[-1])}`'
     old, new = pi.get(i, []), ci.get(i, [])
-    took = old[0] if popped(old, new) else None
+    index = received_index(cur, i, old, new)
+    took = old[index] if index is not None else None
     head = pq[0] if pq else None
     if took is not None and head is None:
         return f'node {i}: took from the network and processed `{fmt(took)}`'

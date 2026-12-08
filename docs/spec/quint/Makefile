@@ -1,4 +1,4 @@
-MODEL     ?= n4f1v20
+MODEL     ?= n4f1
 STEP      ?= step_stabilized
 INVARIANT ?= safety_inv
 MAX_STEPS ?= 1000

@@ -1,12 +1,13 @@
 # no_direct_link_equivocate
 
+```yaml
 expect: safe
 byzantine: 3
 committee_size: 4
-max_view: 20
 invariant: safety_inv
 step: step
 witnesses: direct_link_mattered_witness
+```
 
 `equivocate` plus `consensus.qnt`, `update`: the commit rule drops the direct-link check `b'.parent = b` on every node; the commits it would have blocked are counted in `deviations` of correct nodes (`direct_link_mattered_witness`).
 

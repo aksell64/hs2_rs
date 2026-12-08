@@ -1,5 +1,5 @@
-use crate::simulator::rng::Randomness;
-use crate::simulator::simulator::{Context, GlobalState, NodeEffects, Replica, no_effects};
+use crate::rng::Randomness;
+use crate::simulator::{Context, GlobalState, NodeEffects, Replica, no_effects};
 use anyhow::Result;
 use hotstuff_consensus::mocks::kv::MemoryKV;
 use hotstuff_consensus::mocks::scheme::{TestCommand, TestScheme};

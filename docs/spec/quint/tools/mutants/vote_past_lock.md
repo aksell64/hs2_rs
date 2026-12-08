@@ -1,11 +1,12 @@
 # vote_past_lock
 
+```yaml
 expect: safe
 byzantine: 3
 committee_size: 4
-max_view: 20
 invariant: safety_inv
 step: step
+```
 
 `consensus.qnt`, `can_vote`: the Byzantine node votes regardless of its lock.
 
