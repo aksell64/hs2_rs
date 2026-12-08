@@ -16,7 +16,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Debug, PartialEq, Deserialize)]
 pub struct Spec {
-    nodes: BTreeMap<u32, SpecNode>,
+    nodes_states: BTreeMap<u32, SpecNode>,
     net: SpecNet,
 }
 
@@ -118,9 +118,9 @@ impl State<World> for Spec {
     }
 
     fn from_driver(world: &World) -> Result<Self> {
-        let mut nodes = BTreeMap::new();
+        let mut nodes_states = BTreeMap::new();
         for (id, node) in &world.nodes {
-            nodes.insert(u32::from(*id), project_node(world, *id, node)?);
+            nodes_states.insert(u32::from(*id), project_node(world, *id, node)?);
         }
         let mut inbox = BTreeMap::new();
         for (id, packets) in &world.inbox {
@@ -130,7 +130,7 @@ impl State<World> for Spec {
                 .collect::<Result<_>>()?;
             inbox.insert(u32::from(*id), packets);
         }
-        Ok(Spec { nodes, net: SpecNet { inbox } })
+        Ok(Spec { nodes_states, net: SpecNet { inbox } })
     }
 }
 

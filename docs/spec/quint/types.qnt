@@ -5,6 +5,12 @@ module types {
   | Some(a)
   | None
 
+  pure def unwrap(value: Option[a]): a =
+    match value {
+      | Some(inner) => inner
+      | None => [].head()
+    }
+
   type AggregatedSignature =
   | QuorumCert(Set[NodeID])
   | OneHonestCert(Set[NodeID])

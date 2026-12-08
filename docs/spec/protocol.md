@@ -137,7 +137,7 @@ procedure setTimers(v)
 
 procedure advanceView(v')
     if v' ≤ curView then return
-    cancel timer case2(curView)
+    cancel timer LockTimerFired(curView)
     cancel timers ViewTimerFired(w) for w < v'
     curView ← v'; proposed ← false
     M ← {u}
@@ -153,14 +153,14 @@ procedure enterView(v)
         if qc_high.viewNumber = curView − 1 then
             tryPropose()
         else
-            start timer case2(curView) at now + P_pc + Δ
+            schedule LockTimerFired(curView) at now + P_pc + Δ
     else
         if qc_high.viewNumber ≠ curView − 1 then
             send statusMsg_u(qc_high, curView) to getLeader(curView)
 
 procedure onHeardAll(v)
     if v = curView ∧ u = getLeader(v) then
-        cancel timer case2(v)
+        cancel timer LockTimerFired(v)
         tryPropose()
 
 procedure processTC(tc)

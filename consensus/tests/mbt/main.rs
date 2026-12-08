@@ -6,11 +6,11 @@ use world::World;
 
 #[quint_run(
     spec = "../docs/spec/quint/models.qnt",
-    main = "n4f0v20",
-    step = "step_happy",
+    main = "n4f0",
+    step = "step_stabilized_honest",
     max_samples = 5,
     max_steps = 200
 )]
-fn happy_path() -> impl Driver {
+fn stabilized_honest() -> impl Driver {
     World::new(4, [])
 }

@@ -1,5 +1,5 @@
-MODEL     ?= n4f1v20
-STEP      ?= step_fair
+MODEL     ?= n4f1
+STEP      ?= step_stabilized
 INVARIANT ?= safety_inv
 MAX_STEPS ?= 1000
 SAMPLES   ?= 1

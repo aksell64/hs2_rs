@@ -1,7 +1,9 @@
 # no_lock_check
 
+```yaml
 expect: violation
 test: voteRespectsLockTest
+```
 
 `consensus.qnt`, `can_vote`: the vote rule drops the lock check, a replica votes for any block of its view.
 

@@ -1,4 +1,4 @@
-use crate::simulator::simulator::{Event, ManualClock};
+use crate::simulator::{Event, ManualClock};
 use hotstuff_consensus::types::clock::ClockSource;
 use hotstuff_types::node::NodeID;
 use std::collections::{BTreeMap, VecDeque};

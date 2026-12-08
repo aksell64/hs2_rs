@@ -8,9 +8,7 @@ module network {
     msg: Message,
   }
 
-  // Each inbox is FIFO: packets are delivered in send order, so the model
-  // does not explore message reordering. Asynchrony comes only from the
-  // interleaving of node steps.
+  // Packets are appended on send; delivery can select any inbox index.
   type Network = {
     inbox: NodeID -> List[Packet],
   }

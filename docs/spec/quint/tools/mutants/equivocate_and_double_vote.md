@@ -1,11 +1,12 @@
 # equivocate_and_double_vote
 
+```yaml
 expect: safe
 byzantine: 3
 committee_size: 4
-max_view: 20
 invariant: safety_inv
 step: step
+```
 
 `equivocate` plus `consensus.qnt`, `can_vote`: the Byzantine node ignores its `voted_view` and votes for both blocks.
 

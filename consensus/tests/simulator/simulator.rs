@@ -1,12 +1,12 @@
-use crate::simulator::adversary::{
+use crate::adversary::{
     Adversary, DeliveryContext, DeliveryPolicy, Fate, Packet, Payload,
 };
-use crate::simulator::byzantine::{ByzantineContext, ByzantineProxy, chained_proxy};
-use crate::simulator::clock::Timeline;
-use crate::simulator::dsl::COMMAND_SPACE;
-use crate::simulator::rng::Randomness;
-use crate::simulator::trace::{Snapshot, Trace, describe, node};
-use crate::simulator::viewer::NodeSnapshot;
+use crate::byzantine::{ByzantineContext, ByzantineProxy, chained_proxy};
+use crate::clock::Timeline;
+use crate::dsl::COMMAND_SPACE;
+use crate::rng::Randomness;
+use crate::trace::{Snapshot, Trace, describe, node};
+use crate::viewer::NodeSnapshot;
 use anyhow::{Context as _, Result, anyhow, ensure};
 use codec::{DecodeAll, Encode};
 use hotstuff_consensus::mocks::genesis::genesis_config;

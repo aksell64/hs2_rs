@@ -1,7 +1,7 @@
-use crate::simulator::byzantine::ByzantineProxy;
-use crate::simulator::dsl::{NodeSelector, VirtualClock};
-use crate::simulator::rng::Randomness;
-use crate::simulator::simulator::{Duration, GlobalState};
+use crate::byzantine::ByzantineProxy;
+use crate::dsl::{NodeSelector, VirtualClock};
+use crate::rng::Randomness;
+use crate::simulator::{Duration, GlobalState};
 use anyhow::{Result, ensure};
 use hotstuff_consensus::mocks::scheme::{TestCommand, TestDigest, TestScheme};
 use hotstuff_consensus::network::message::Message;

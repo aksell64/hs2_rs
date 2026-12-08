@@ -8,6 +8,7 @@ authors.workspace = true
 
 [features]
 testing = []
+dst = ["testing"]
 mbt = ["testing"]
 
 [dependencies]
@@ -26,8 +27,9 @@ serde_json = "1"
 anyhow = "1"
 
 [[test]]
-name = "e2e"
-required-features = ["testing"]
+name = "simulator"
+path = "tests/simulator/mod.rs"
+required-features = ["dst"]
 
 [[test]]
 name = "mbt"

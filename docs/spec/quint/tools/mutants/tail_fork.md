@@ -1,12 +1,13 @@
 # tail_fork
 
+```yaml
 expect: safe
 byzantine: 3
 committee_size: 4
-max_view: 20
 invariant: safety_inv
 step: step
 witnesses: tail_fork_witness
+```
 
 `consensus.qnt`, `on_propose`: a Byzantine leader of v + 1 builds on its lock QC(v − 1) instead of `high_qc` = QC(v), dropping the block of view v.
 

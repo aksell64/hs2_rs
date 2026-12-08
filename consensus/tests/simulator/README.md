@@ -3,7 +3,7 @@
 This simulator is a deterministic simulation testing (DST) harness for checking the safety and liveness of the Rust consensus implementation. It runs replicas under virtual time, scheduling message delivery, block synchronization, and timer expiration without relying on wall-clock time. Scenarios control network delays, Byzantine behavior, and node failures and recovery; randomized choices are seeded so that a scenario can be reproduced. For example, run the equivocation scenario from the repository root:
 
 ```bash
-cargo test -p hotstuff-consensus --features testing --test e2e --release simulator::scenarios::equivocation_test -- --exact --nocapture
+cargo test -p hotstuff-consensus --features dst --test simulator --release scenarios::equivocation_test -- --exact --nocapture
 ```
 
 ## Writing tests
@@ -53,7 +53,7 @@ The browser viewer shows the message timeline, block tree, QCs, commits, and rep
 Runs with `verbose = true` save traces under `target/tmp/traces/`. To record a specific run, set the seed and scenario in the existing `replay_seed` test, using `replay(seed, equivocation)` for example, then run:
 
 ```bash
-cargo test -p hotstuff-consensus --features testing --test e2e --release simulator::scenarios::replay_seed -- --exact --nocapture
+cargo test -p hotstuff-consensus --features dst --test simulator --release scenarios::replay_seed -- --exact --nocapture
 ```
 
 Run the `python3 ... --serve` command printed under `Open trace`. It starts a local HTTP server and opens the viewer in a browser. Press `Ctrl+C` to stop the server.
@@ -64,7 +64,7 @@ You will see something like this:
 
 ## Coverage
 
-The scenarios in [scenarios.rs](scenarios.rs) check safety throughout execution. Network and blocksync delays are randomized before GST and fixed at `delta` afterward; pre-GST deliveries are capped at `GST + delta`. Commit progress means that every honest replica exceeds the maximum honest committed height recorded at entry into the selected epoch.
+The scenarios in [scenarios.rs](scenarios.rs) check safety throughout execution. Before GST, delivery follows the scenario's delay or isolation policy. Network and blocksync delays are fixed at `delta` afterward; pre-GST deliveries are capped at `GST + delta`. Commit progress means that every honest replica exceeds the maximum honest committed height recorded at entry into the selected epoch.
 
 ### Equivocation
 
@@ -89,6 +89,14 @@ The scenarios in [scenarios.rs](scenarios.rs) check safety throughout execution.
 **What we check:** Safety and commit progress within the deadline for the next epoch after GST and honest startup.
 
 **Result:** Success — 10,000 seeds, 0 failures.
+
+### Isolated honest replica catches up
+
+**Network and nodes:** `f = 1..=3`, `n = 3f + 1`; all replicas start at time zero. One randomly selected honest replica is isolated until GST, chosen at two to five epoch durations. Messages crossing the isolation boundary and blocksync deliveries to that replica wait until `GST + delta`. Byzantine replicas behave normally before GST and suppress all outgoing network messages afterward.
+
+**What we check:** The isolated replica has fallen behind in committed height at GST. After healing, all honest replicas cross the selected epoch boundary within `2d` of the first honest entry and make commit progress by the epoch deadline, with `d = delta + blocksync_delta`. Safety is checked throughout execution.
+
+**Result:** Not run; the test is configured for 10,000 seeds.
 
 ### Recovery among Byzantine replicas
 

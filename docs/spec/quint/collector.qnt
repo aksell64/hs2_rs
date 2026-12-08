@@ -30,6 +30,12 @@ module collector {
     out: CollectorOutput
   }
 
+  pure def init_collector: Collector =
+    {
+      generic_collectors: Map(),
+      timeout_collectors: Map(),
+    }
+
   pure def apply_collector(collector: Collector, input: CollectorInput): CollectorResult =
     match input {
       | GenericVoteInput(signed) =>

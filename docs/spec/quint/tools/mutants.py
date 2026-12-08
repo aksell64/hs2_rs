@@ -10,7 +10,7 @@ from pathlib import Path
 SPEC_DIR = Path(__file__).resolve().parent.parent
 
 ENTRIES_DIR = Path(__file__).resolve().parent / "mutants"
-INT_KEYS = {"committee_size", "max_view"}
+INT_KEYS = {"committee_size"}
 LIST_KEYS = {"witnesses"}
 KEYS = {"expect", "test", "byzantine", "model", "invariant", "step"} | INT_KEYS | LIST_KEYS
 
@@ -50,7 +50,10 @@ def parse_entry(path: Path) -> dict:
     i = 1
     while i < len(lines) and not lines[i].strip():
         i += 1
-    while i < len(lines) and lines[i].strip():
+    fenced_header = i < len(lines) and lines[i].strip() == "```yaml"
+    if fenced_header:
+        i += 1
+    while i < len(lines) and lines[i].strip() and lines[i].strip() != "```":
         key, sep, value = lines[i].partition(": ")
         if not sep or key not in KEYS:
             raise RuntimeError(f"{path.name}: unknown header line {lines[i]!r}")
@@ -63,6 +66,10 @@ def parse_entry(path: Path) -> dict:
             entry[key] = [v.strip() for v in value.split(",")]
         else:
             entry[key] = value
+        i += 1
+    if fenced_header:
+        if i >= len(lines) or lines[i].strip() != "```":
+            raise RuntimeError(f"{path.name}: unclosed header block")
         i += 1
     entry["changes"] = []
     block = None
@@ -121,13 +128,13 @@ def add_byzantine_setup(spec: Path, mutant: dict) -> None:
     text = main.read_text().rstrip()
     assert text.endswith("}")
     main.write_text(text[:-1] + f"""
-  val {DEVIATION_WITNESS} = BYZANTINE.exists(id => nodes.get(id).driver.consensus.deviations > 0)
+  val {DEVIATION_WITNESS} = BYZANTINE.exists(id => nodes_states.get(id).driver.consensus.deviations > 0)
 }}
 """)
     models = spec / "models.qnt"
     models.write_text(models.read_text() + f"""
 module {BYZANTINE_MODEL} {{
-  import main(committee_size = {mutant['committee_size']}, FAULTY = Set(), BYZANTINE = Set({nodes}), MAX_VIEW = {mutant['max_view']}, FAULTY_PERCENT = 0, TIMER_PERCENT = 20).* from "./main"
+  import main(committee_size = {mutant['committee_size']}, FAULTY = Set(), BYZANTINE = Set({nodes}), FAULTY_PERCENT = 0, TIMER_PERCENT = 20).* from "./main"
 }}
 """)
 
