@@ -128,8 +128,4 @@ impl<'a, CS: ClockSource> ByzantineContext<'a, CS> {
     ) -> Result<NodeEffects<CS>> {
         Ok(self.replica.force_apply(input, driver)?)
     }
-
-    pub fn inject(&mut self, input: Input) {
-        self.replica.add_event_to_queue(input);
-    }
 }

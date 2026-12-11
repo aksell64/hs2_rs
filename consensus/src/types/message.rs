@@ -34,7 +34,7 @@ impl<S: Scheme, C: Command> Clone for Message<S, C> {
 }
 
 impl<S: Scheme, C: Command> Message<S, C> {
-    pub fn into_event(self, sender: NodeID) -> DriverInput<S, C> {
+    pub fn into_input(self, sender: NodeID) -> DriverInput<S, C> {
         match self {
             Message::ProposalMsg(proposal) => DriverInput::NewProposal { sender, proposal },
             Message::VoteMsg(signed_vote) => DriverInput::NewVote(signed_vote),

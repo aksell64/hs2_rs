@@ -4,7 +4,7 @@ use anyhow::{Context as _, Result, ensure};
 use hotstuff_consensus::mocks::kv::MemoryKV;
 use hotstuff_consensus::mocks::scheme::{TestCommand, TestDigest, TestScheme};
 use hotstuff_consensus::mocks::timeouts::FixedPolicy;
-use hotstuff_consensus::network::message::{Envelope, Message, Recipient};
+use hotstuff_consensus::types::message::{Envelope, Message as ProtocolMessage, Recipient};
 use hotstuff_consensus::protocol::collector::{Collector, CollectorInput, CollectorOutput};
 use hotstuff_consensus::protocol::consensus::{
     Consensus, ConsensusInput, ConsensusOutput, ConsensusResult,
@@ -296,7 +296,7 @@ pub fn equivocation_proxy<CS: ClockSource>() -> ByzantineProxy<'static, CS> {
             }));
 
             for envelope in std::mem::take(&mut effects.net) {
-                let Message::ProposalMsg(proposal) = &envelope.msg else {
+                let ProtocolMessage::ProposalMsg(proposal) = &envelope.msg else {
                     effects.net.push(envelope);
                     continue;
                 };
@@ -322,11 +322,11 @@ pub fn equivocation_proxy<CS: ClockSource>() -> ByzantineProxy<'static, CS> {
                 for id in recipients {
                     effects.net.push(Envelope {
                         to: Recipient::Node(id),
-                        msg: Message::ProposalMsg(proposal.clone()),
+                        msg: ProtocolMessage::ProposalMsg(proposal.clone()),
                     });
                     effects.net.push(Envelope {
                         to: Recipient::Node(id),
-                        msg: Message::ProposalMsg(conflicting.clone()),
+                        msg: ProtocolMessage::ProposalMsg(conflicting.clone()),
                     });
                 }
             }
@@ -418,7 +418,7 @@ pub fn reveal_qc_to_one_proxy<CS: ClockSource>(
             }
             let effects = ctx.apply_as_honest(input)?;
             let qc = effects.net.iter().find_map(|envelope| match &envelope.msg {
-                Message::ProposalMsg(proposal) if proposal.view == view => {
+                ProtocolMessage::ProposalMsg(proposal) if proposal.view == view => {
                     Some(proposal.block.justify.clone())
                 }
                 _ => None,
@@ -434,7 +434,7 @@ pub fn reveal_qc_to_one_proxy<CS: ClockSource>(
             let mut effects = no_effects();
             effects.net.push(Envelope {
                 to: Recipient::Node(recipient),
-                msg: Message::QCMsg(qc),
+                msg: ProtocolMessage::QCMsg(qc),
             });
             Ok(effects)
         },
@@ -459,7 +459,7 @@ pub fn conflicting_proposal_proxy<CS: ClockSource>(
             let mut effects = ctx.apply_as_honest(input)?;
             let storage: &dyn ReadStorage<TestScheme, TestCommand> = ctx.storage();
             for envelope in &mut effects.net {
-                let Message::ProposalMsg(proposal) = &mut envelope.msg else {
+                let ProtocolMessage::ProposalMsg(proposal) = &mut envelope.msg else {
                     continue;
                 };
                 if proposal.view != attack_view {
@@ -710,7 +710,7 @@ impl<CS: ClockSource + Clone> NoLockTimerPacemaker<CS> {
             if high_qc.view() + 1 != next {
                 effects.push(send_to(
                     Recipient::Node(leader),
-                    Message::StatusMsg {
+                    ProtocolMessage::StatusMsg {
                         qc: high_qc,
                         view: next,
                     },

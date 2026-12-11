@@ -1,9 +1,5 @@
-use crate::network::message::{Envelope, Recipient};
 use crate::network::peer::PeerKey;
-use crate::types::block::Command;
 use bytes::Bytes;
-use codec::Encode;
-use hotstuff_crypto::sign::Scheme;
 use hotstuff_types::node::{NodeID, NodeMap};
 use std::fmt::{self, Display};
 
@@ -35,8 +31,20 @@ impl Display for SendError {
 
 impl std::error::Error for SendError {}
 
+pub struct Packet {
+    pub from: NodeID,
+    pub to: NodeID,
+    pub bytes: Bytes,
+}
+
+impl Packet {
+    pub fn new(from: NodeID, to: NodeID, bytes: Bytes) -> Self {
+        Packet { from, to, bytes }
+    }
+}
+
 pub enum NetworkEvent {
-    Message { from: NodeID, bytes: Bytes },
+    Packet(Packet),
 }
 
 pub trait Network: Send + 'static {
@@ -45,18 +53,4 @@ pub trait Network: Send + 'static {
     fn send(&self, msg: Bytes, to: NodeID) -> Result<(), SendError>;
     fn broadcast(&self, msg: Bytes) -> Result<(), SendError>;
     fn next(&mut self) -> impl Future<Output = Option<NetworkEvent>> + Send;
-}
-
-pub fn send_envelope<S: Scheme, C: Command, N: Network>(
-    env: Envelope<S, C>,
-    net: &mut N,
-) -> Result<(), SendError> {
-    match env.to {
-        Recipient::All => {
-            net.broadcast(env.msg.encode().into())
-        },
-        Recipient::Node(node_id) => {
-            net.send(env.msg.encode().into(), node_id)
-        }
-    }
 }

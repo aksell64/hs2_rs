@@ -4,11 +4,11 @@ pub mod staged;
 
 pub use kv::KVError;
 
-use crate::network::message::Envelope;
 use crate::protocol::driver::DriverInput;
 use crate::types::View;
 use crate::types::block::{Block, Command};
 use crate::types::certificate::{BlockQC, SignedVote, SignedWish, TimeoutQC};
+use crate::types::message::Envelope;
 use codec::{Decode, Encode};
 use hotstuff_crypto::sign::Scheme;
 use hotstuff_types::node::NodeID;

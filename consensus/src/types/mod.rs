@@ -9,6 +9,7 @@ pub mod crypto;
 pub mod wish;
 pub mod genesis;
 pub mod output;
+pub mod message;
 
 pub struct ViewTimeout<CL: Clock> {
     pub view: View,

@@ -1,4 +1,4 @@
-use crate::network::message::{Message, Recipient};
+use crate::types::message::{Message, Recipient};
 use crate::protocol::effects::{Effect, send_to, send_to_each};
 use crate::protocol::leaders::LeaderPolicy;
 use crate::protocol::timeouts::TimeoutPolicy;

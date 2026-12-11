@@ -1,4 +1,4 @@
-use crate::network::message::Envelope;
+use crate::types::message::Envelope;
 use crate::protocol::collector::Collector;
 use crate::protocol::consensus::Consensus;
 use crate::protocol::driver::{Driver, DriverInput};
@@ -202,8 +202,8 @@ impl<
         self.mempool.add_command(cmd);
     }
 
-    pub fn add_event_to_queue(&mut self, evt: DriverInput<S, C>) {
-        self.queue.push_back(evt);
+    pub fn add_input_to_queue(&mut self, input: DriverInput<S, C>) {
+        self.queue.push_back(input);
     }
 
     pub fn apply(&mut self) -> Result<Effects<S, C, CS::Clock>, NodeError> {

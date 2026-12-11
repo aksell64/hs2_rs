@@ -1,6 +1,6 @@
 use crate::viewer::{self, ViewerTrace};
 use hotstuff_consensus::mocks::scheme::{TestCommand, TestScheme};
-use hotstuff_consensus::network::message::{Message, Recipient};
+use hotstuff_consensus::types::message::{Message as ProtocolMessage, Recipient};
 use hotstuff_consensus::sm::Effects;
 use hotstuff_consensus::timer::service::TimerCommand;
 use hotstuff_consensus::types::EpochTimeouts;
@@ -206,7 +206,7 @@ impl Lanes {
                 describe(&envelope.msg),
                 recipient(&envelope.to)
             ));
-            if let Message::ProposalMsg(proposal) = &envelope.msg {
+            if let ProtocolMessage::ProposalMsg(proposal) = &envelope.msg {
                 self.block_views
                     .insert(proposal.block.hash.0, proposal.view);
             }
@@ -293,15 +293,15 @@ pub fn node(id: NodeID) -> String {
     format!("n{}", u32::from(id))
 }
 
-pub fn describe(msg: &Message<TestScheme, TestCommand>) -> String {
+pub fn describe(msg: &ProtocolMessage<TestScheme, TestCommand>) -> String {
     match msg {
-        Message::ProposalMsg(proposal) => {
+        ProtocolMessage::ProposalMsg(proposal) => {
             format!("Proposal(v{}, h{})", proposal.view, proposal.block.height)
         }
-        Message::VoteMsg(vote) => format!("Vote(v{})", vote.view()),
-        Message::WishMsg(wish) => format!("Wish(v{})", wish.view()),
-        Message::StatusMsg { view, .. } => format!("Status(v{view})"),
-        Message::TCMsg(tc) => format!("TC(v{})", tc.view()),
-        Message::QCMsg(qc) => format!("QC(v{})", qc.view()),
+        ProtocolMessage::VoteMsg(vote) => format!("Vote(v{})", vote.view()),
+        ProtocolMessage::WishMsg(wish) => format!("Wish(v{})", wish.view()),
+        ProtocolMessage::StatusMsg { view, .. } => format!("Status(v{view})"),
+        ProtocolMessage::TCMsg(tc) => format!("TC(v{})", tc.view()),
+        ProtocolMessage::QCMsg(qc) => format!("QC(v{})", qc.view()),
     }
 }

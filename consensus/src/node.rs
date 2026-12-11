@@ -1,6 +1,5 @@
 use crate::blocksync::service::BlockSyncService;
-use crate::network::message::Message;
-use crate::network::network::{Network, NetworkEvent, send_envelope};
+use crate::network::network::{Network, NetworkEvent, Packet, SendError};
 use crate::protocol::driver::DriverInput;
 use crate::protocol::driver::DriverInput::BlockSynced;
 use crate::protocol::leaders::LeaderPolicy;
@@ -13,8 +12,9 @@ use crate::types::clock::ClockSource;
 use crate::types::crypto::Notary;
 use crate::types::genesis::GenesisConfig;
 use crate::types::mempool::Mempool;
+use crate::types::message::{Envelope, Message, Recipient};
 use crate::types::output::Output;
-use codec::DecodeAll;
+use codec::{DecodeAll, Encode};
 use hotstuff_crypto::sign::Scheme;
 use hotstuff_types::node::NodeID;
 use std::sync::Arc;
@@ -112,24 +112,24 @@ impl<
 
                 branch = self.blocksync.next_branch() => {
                     for block in branch {
-                        self.state.add_event_to_queue(BlockSynced(block))
+                        self.state.add_input_to_queue(BlockSynced(block))
                     }
                 },
 
                 Some(event) = self.network.next() => match event {
-                    NetworkEvent::Message { from, bytes } => {
+                    NetworkEvent::Packet(Packet { from, bytes, .. }) => {
                         if let Ok(msg) = Message::<S, C>::decode_all(&mut &bytes[..]) {
-                            self.state.add_event_to_queue(msg.into_event(from));
+                            self.state.add_input_to_queue(msg.into_input(from));
                         }
                     }
                 },
 
                 event = self.timers.next_event() => match event {
                     TimerEvent::LockTimeout(view) => {
-                        self.state.add_event_to_queue(DriverInput::LockTimerFired(view));
+                        self.state.add_input_to_queue(DriverInput::LockTimerFired(view));
                     },
                     TimerEvent::ViewTimeout(view) => {
-                        self.state.add_event_to_queue(DriverInput::ViewTimerFired(view));
+                        self.state.add_input_to_queue(DriverInput::ViewTimerFired(view));
                     }
                 }
             }
@@ -158,5 +158,15 @@ impl<
             TimerCommand::ClearLockTimer(view) => self.timers.stop_lock_timer(view),
             TimerCommand::ClearViewTimersBelow(view) => self.timers.stop_view_timers_below(view),
         }
+    }
+}
+
+fn send_envelope<S: Scheme, C: Command, N: Network>(
+    env: Envelope<S, C>,
+    net: &mut N,
+) -> Result<(), SendError> {
+    match env.to {
+        Recipient::All => net.broadcast(env.msg.encode().into()),
+        Recipient::Node(node_id) => net.send(env.msg.encode().into(), node_id),
     }
 }

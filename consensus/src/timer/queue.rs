@@ -66,11 +66,11 @@ impl<CL: Clock> TimerQueue<CL> {
         }
     }
 
-    fn take_lock(&mut self) -> Option<TimerEvent> {
+    pub fn take_lock(&mut self) -> Option<TimerEvent> {
         self.lock_timer.take().map(|t| TimerEvent::LockTimeout(t.view))
     }
 
-    fn take_view(&mut self) -> Option<TimerEvent> {
+    pub fn take_view(&mut self) -> Option<TimerEvent> {
         self.view_timers.pop_first().map(|(view, _)| TimerEvent::ViewTimeout(view))
     }
 }

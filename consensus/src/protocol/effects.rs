@@ -1,4 +1,4 @@
-use crate::network::message::{Envelope, Message, Recipient};
+use crate::types::message::{Envelope, Message, Recipient};
 use crate::timer::service::TimerCommand;
 use crate::types::block::Command;
 use crate::types::clock::Clock;
