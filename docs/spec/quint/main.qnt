@@ -102,7 +102,7 @@ module main {
     all {
       // Skip this step if there is no work to do.
       res.blocksync != blocksyncs.get(id),
-      nodes_states' = nodes_states.put(id, node.with("queue", res.inputs.concat(node.queue))),
+      nodes_states' = nodes_states.put(id, node.with("queue", node.queue.concat(res.inputs))),
       prev_nodes_states' = nodes_states,
       net' = net,
       qc_views' = qc_views,

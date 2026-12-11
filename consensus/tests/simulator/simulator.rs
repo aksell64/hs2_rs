@@ -1,5 +1,5 @@
 use crate::adversary::{
-    Adversary, DeliveryContext, DeliveryPolicy, Fate, Packet, Payload,
+    Adversary, DeliveryContext, DeliveryPolicy, Fate, Packet as DeliveryPacket, Payload,
 };
 use crate::byzantine::{ByzantineContext, ByzantineProxy, chained_proxy};
 use crate::clock::Timeline;
@@ -8,13 +8,15 @@ use crate::rng::Randomness;
 use crate::trace::{Snapshot, Trace, describe, node};
 use crate::viewer::NodeSnapshot;
 use anyhow::{Context as _, Result, anyhow, ensure};
+use bytes::Bytes;
 use codec::{DecodeAll, Encode};
 use hotstuff_consensus::mocks::genesis::genesis_config;
 use hotstuff_consensus::mocks::kv::MemoryKV;
 use hotstuff_consensus::mocks::mempool::TestMempool;
 use hotstuff_consensus::mocks::scheme::{TestCommand, TestDigest, TestScheme};
 use hotstuff_consensus::mocks::timeouts::FixedPolicy;
-use hotstuff_consensus::network::message::{Message, Recipient};
+use hotstuff_consensus::types::message::{Message as ProtocolMessage, Recipient};
+use hotstuff_consensus::network::network::Packet;
 use hotstuff_consensus::protocol::driver::DriverInput;
 use hotstuff_consensus::protocol::leaders::RoundRobin;
 use hotstuff_consensus::sm::{Effects, NodeState};
@@ -45,8 +47,6 @@ pub type Replica<CS> = NodeState<
 
 pub type NodeEffects<CS> = Effects<TestScheme, TestCommand, <CS as ClockSource>::Clock>;
 
-const READ: &str = "in-memory storage read failed";
-
 pub fn no_effects<CL: Clock>() -> Effects<TestScheme, TestCommand, CL> {
     Effects {
         net: Vec::new(),
@@ -72,9 +72,7 @@ pub enum Event {
     },
     Deliver {
         id: u64,
-        from: NodeID,
-        to: NodeID,
-        bytes: Vec<u8>,
+        packet: Packet,
     },
     Synced {
         node_id: NodeID,
@@ -86,7 +84,21 @@ pub enum Event {
     },
 }
 
+pub struct ProcessEventResult {
+    label: Option<String>,
+    synced: Option<(usize, usize)>,
+}
+
 impl Event {
+    fn node_id(&self) -> NodeID {
+        match self {
+            Self::Start { node_id }
+            | Self::Synced { node_id, .. }
+            | Self::Timer { node_id, .. } => *node_id,
+            Self::Deliver { packet, .. } => packet.to,
+        }
+    }
+
     fn action(&self) -> &'static str {
         match self {
             Event::Start { .. } => "start",
@@ -118,11 +130,11 @@ pub struct Commit<CL> {
 }
 
 pub struct GlobalState<CS: ClockSource> {
-    committee_size: u32,
     nodes: BTreeMap<NodeID, Replica<CS>>,
-    unstarted: BTreeMap<NodeID, Replica<CS>>,
     timeline: Timeline<CS>,
     timers: BTreeMap<NodeID, TimerQueue<CS::Clock>>,
+    committee_size: u32,
+    unstarted: BTreeMap<NodeID, Replica<CS>>,
     stable_net_delay: <<CS as ClockSource>::Clock as Clock>::Duration,
     commits: BTreeMap<NodeID, Vec<Commit<CS::Clock>>>,
     view_timeouts: u64,
@@ -196,6 +208,14 @@ impl<CS: ClockSource> GlobalState<CS> {
         self.nodes.get(&node_id)
     }
 
+    pub fn timeline(&self) -> &Timeline<CS> {
+        &self.timeline
+    }
+
+    pub fn timers(&self, node_id: NodeID) -> Option<&TimerQueue<CS::Clock>> {
+        self.timers.get(&node_id)
+    }
+
     pub fn committed_height(&self, node_id: NodeID) -> u64 {
         self.commits
             .get(&node_id)
@@ -227,7 +247,7 @@ where
     fn stores_block(&self, id: NodeID, hash: &TestDigest) -> bool {
         self.nodes.get(&id).is_some_and(|replica| {
             let storage: &dyn ReadStorage<TestScheme, TestCommand> = replica.storage();
-            storage.get_block_by_hash(hash).expect(READ).is_some()
+            storage.get_block_by_hash(hash).expect("in-memory storage read failed").is_some()
         })
     }
 
@@ -246,26 +266,26 @@ where
         known: &[TestDigest],
     ) -> NodeSnapshot {
         let storage: &dyn ReadStorage<TestScheme, TestCommand> = replica.storage();
-        let view = storage.get_cur_view().expect(READ);
-        let high_qc = storage.get_high_qc().expect(READ);
-        let lock = storage.get_locked_qc().expect(READ);
+        let view = storage.get_cur_view().expect("in-memory storage read failed");
+        let high_qc = storage.get_high_qc().expect("in-memory storage read failed");
+        let lock = storage.get_locked_qc().expect("in-memory storage read failed");
         let timers = self.timers.get(&id);
         NodeSnapshot {
             view,
-            leader: storage.get_cur_leader().expect(READ),
-            proposed: storage.get_proposed_view().expect(READ) == view,
+            leader: storage.get_cur_leader().expect("in-memory storage read failed"),
+            proposed: storage.get_proposed_view().expect("in-memory storage read failed") == view,
             high_qc: (high_qc.view(), high_qc.block()),
             lock: (lock.view(), lock.block()),
-            voted_view: storage.get_voted_view().expect(READ),
-            exec_height: storage.get_exec_height().expect(READ),
-            exec_hash: storage.get_exec_hash().expect(READ),
+            voted_view: storage.get_voted_view().expect("in-memory storage read failed"),
+            exec_height: storage.get_exec_height().expect("in-memory storage read failed"),
+            exec_hash: storage.get_exec_hash().expect("in-memory storage read failed"),
             committed: self.commits.get(&id).map_or_else(Vec::new, |log| {
                 log.iter().map(|commit| commit.hash).collect()
             }),
             stored: known
                 .iter()
                 .copied()
-                .filter(|hash| storage.get_block_by_hash(hash).expect(READ).is_some())
+                .filter(|hash| storage.get_block_by_hash(hash).expect("in-memory storage read failed").is_some())
                 .collect(),
             view_timers: timers.map_or_else(Vec::new, |timers| {
                 timers
@@ -384,8 +404,8 @@ where
             .begin(now, None, "init", "initial state".to_owned());
         let genesis = self.state.unstarted.values().next().and_then(|replica| {
             let storage: &dyn ReadStorage<TestScheme, TestCommand> = replica.storage();
-            let hash = storage.get_exec_hash().expect(READ);
-            storage.get_block_by_hash(&hash).expect(READ)
+            let hash = storage.get_exec_hash().expect("in-memory storage read failed");
+            storage.get_block_by_hash(&hash).expect("in-memory storage read failed")
         });
         if let Some(genesis) = genesis {
             trace.viewer.block(&genesis, None, None);
@@ -404,6 +424,18 @@ where
         &self.state
     }
 
+    pub fn replica_mut(&mut self, node_id: NodeID) -> Option<&mut Replica<CS>> {
+        self.state.nodes.get_mut(&node_id)
+    }
+
+    pub fn timeline_mut(&mut self) -> &mut Timeline<CS> {
+        &mut self.state.timeline
+    }
+
+    pub fn timers_mut(&mut self, node_id: NodeID) -> Option<&mut TimerQueue<CS::Clock>> {
+        self.state.timers.get_mut(&node_id)
+    }
+
     pub fn advance_to(&mut self, at: CS::Clock) {
         assert!(self.state.next_time().is_none_or(|next| next > at));
         self.state.timeline.advance_to(at);
@@ -418,13 +450,7 @@ where
         let storage = replica.into_storage();
         self.state.timers.remove(&node_id);
         self.state.timeline.cancel_sync(node_id);
-        if let Some(trace) = &mut self.trace {
-            let now = self.state.now();
-            trace.step(now, node_id, "stop", &no_effects::<CS::Clock>(), None);
-            trace
-                .viewer
-                .begin(now, Some(node_id), "stop", "stop".to_owned());
-        }
+        self.record_lifecycle_event(self.state.now(), node_id, "stop", &no_effects());
         self.record_nodes();
         Ok(storage)
     }
@@ -466,13 +492,7 @@ where
         self.state.nodes.insert(node_id, replica);
         self.state.timers.insert(node_id, TimerQueue::new());
         let now = self.state.now();
-        let snapshot = self.snapshot(node_id);
-        if let Some(trace) = &mut self.trace {
-            trace.step(now, node_id, "recover", &effects, snapshot);
-            trace
-                .viewer
-                .begin(now, Some(node_id), "recover", "recover".to_owned());
-        }
+        self.record_lifecycle_event(now, node_id, "recover", &effects);
         self.execute_effects(now, node_id, effects, policy)?;
         self.record_nodes();
         Ok(())
@@ -545,23 +565,8 @@ where
         }
     }
 
-    fn advance_next_time<DP: DeliveryPolicy<CS>>(
-        &mut self,
-        adversary: &mut Adversary<CS, DP>,
-    ) -> Result<
-        Option<(
-            NodeID,
-            CS::Clock,
-            Effects<TestScheme, TestCommand, CS::Clock>,
-        )>,
-    > {
-        let Some(event) = self.next_event() else {
-            return Ok(None);
-        };
-        let now = self.state.timeline.now();
-
+    pub fn process_event(&mut self, event: Event) -> Result<ProcessEventResult> {
         let traced = self.trace.is_some();
-        let (action, message_id) = (event.action(), event.message_id());
         let mut synced = None;
         let (node_id, inputs, label) = match event {
             Event::Start { node_id } => {
@@ -572,13 +577,14 @@ where
                 (node_id, Vec::new(), traced.then(|| "start".to_owned()))
             }
             Event::Deliver {
-                from, to, bytes, ..
+                packet: Packet { from, to, bytes },
+                ..
             } => {
-                let msg = Message::<TestScheme, TestCommand>::decode_all(&mut &bytes[..])
+                let msg = ProtocolMessage::<TestScheme, TestCommand>::decode_all(&mut &bytes[..])
                     .map_err(|err| anyhow!("undecodable message from {from:?}: {err:?}"))?;
                 let label =
                     traced.then(|| format!("received {} from {}", describe(&msg), node(from)));
-                (to, vec![msg.into_event(from)], label)
+                (to, vec![msg.into_input(from)], label)
             }
             Event::Synced { node_id, blocks } => {
                 let label = traced.then(|| format!("synced {} blocks", blocks.len()));
@@ -607,6 +613,35 @@ where
             }
         };
 
+        if let Some(replica) = self.state.nodes.get_mut(&node_id) {
+            for input in inputs {
+                replica.add_input_to_queue(input);
+            }
+        }
+        Ok(ProcessEventResult { label, synced })
+    }
+
+    fn advance_next_time<DP: DeliveryPolicy<CS>>(
+        &mut self,
+        adversary: &mut Adversary<CS, DP>,
+    ) -> Result<
+        Option<(
+            NodeID,
+            CS::Clock,
+            Effects<TestScheme, TestCommand, CS::Clock>,
+        )>,
+    > {
+        let Some(event) = self.next_event() else {
+            return Ok(None);
+        };
+        let now = self.state.timeline.now();
+
+        let traced = self.trace.is_some();
+        let node_id = event.node_id();
+        let action = event.action();
+        let message_id = event.message_id();
+        let result = self.process_event(event)?;
+
         let mut executed_behaviors = Vec::new();
         let handlers = if adversary.byzantine_nodes.contains(&node_id) {
             adversary.byzantine.get_mut(&node_id)
@@ -626,18 +661,6 @@ where
                 let context = self.context(&adversary.byzantine_nodes);
                 (proxy.activate_when)(&context).then_some(proxy)
             });
-        let label = if self.state.nodes.contains_key(&node_id) {
-            label
-        } else if self.state.unstarted.contains_key(&node_id) {
-            label.map(|label| format!("{label} [not started]"))
-        } else {
-            label.map(|label| format!("{label} [crashed]"))
-        };
-        if let Some(replica) = self.state.nodes.get_mut(&node_id) {
-            for input in inputs {
-                replica.add_event_to_queue(input);
-            }
-        }
         let effects = match proxy.as_mut() {
             Some(proxy) => self.apply_behavior(node_id, proxy)?,
             None => match self.state.nodes.get_mut(&node_id) {
@@ -646,45 +669,106 @@ where
             },
         };
         drop(proxy);
-        if let Some(label) = label {
-            let snapshot = self.snapshot(node_id);
-            if let Some(trace) = &mut self.trace {
-                let trace_label = if executed_behaviors.is_empty() {
-                    label.clone()
-                } else {
-                    format!("{label} [handlers: {}]", executed_behaviors.join(", "))
-                };
-                trace.step(now, node_id, &trace_label, &effects, snapshot);
-                trace.viewer.begin(now, Some(node_id), action, label);
-                trace.viewer.record_behaviors(executed_behaviors);
-                if let Some(id) = message_id {
-                    trace.viewer.received(id);
-                }
-                if !effects.sync.is_empty() {
-                    trace.viewer.tag("sync");
-                }
-                if let Some((blocks, redundant)) = synced {
-                    trace.viewer.synced(blocks, redundant);
-                }
+        self.record_event(
+            now,
+            node_id,
+            action,
+            message_id,
+            result,
+            executed_behaviors,
+            &effects,
+        );
+        Ok(Some((node_id, now, effects)))
+    }
+
+    fn record_event(
+        &mut self,
+        now: CS::Clock,
+        node_id: NodeID,
+        action: &'static str,
+        message_id: Option<u64>,
+        result: ProcessEventResult,
+        executed_behaviors: Vec<&'static str>,
+        effects: &NodeEffects<CS>,
+    ) {
+        let Some(label) = result.label else {
+            return;
+        };
+        let label = if self.state.nodes.contains_key(&node_id) {
+            label
+        } else if self.state.unstarted.contains_key(&node_id) {
+            format!("{label} [not started]")
+        } else {
+            format!("{label} [crashed]")
+        };
+        let snapshot = self.snapshot(node_id);
+        if let Some(trace) = &mut self.trace {
+            let trace_label = if executed_behaviors.is_empty() {
+                label.clone()
+            } else {
+                format!("{label} [handlers: {}]", executed_behaviors.join(", "))
+            };
+            trace.step(now, node_id, &trace_label, effects, snapshot);
+            trace.viewer.begin(now, Some(node_id), action, label);
+            trace.viewer.record_behaviors(executed_behaviors);
+            if let Some(id) = message_id {
+                trace.viewer.received(id);
+            }
+            if !effects.sync.is_empty() {
+                trace.viewer.tag("sync");
+            }
+            if let Some((blocks, redundant)) = result.synced {
+                trace.viewer.synced(blocks, redundant);
             }
         }
-        Ok(Some((node_id, now, effects)))
+    }
+
+    fn record_lifecycle_event(
+        &mut self,
+        now: CS::Clock,
+        node_id: NodeID,
+        action: &'static str,
+        effects: &NodeEffects<CS>,
+    ) {
+        if self.trace.is_none() {
+            return;
+        }
+        let snapshot = self.snapshot(node_id);
+        if let Some(trace) = &mut self.trace {
+            trace.step(now, node_id, action, effects, snapshot);
+            trace
+                .viewer
+                .begin(now, Some(node_id), action, action.to_owned());
+        }
+    }
+
+    fn record_sent(
+        &mut self,
+        id: u64,
+        from: NodeID,
+        to: NodeID,
+        msg: &ProtocolMessage<TestScheme, TestCommand>,
+        dropped: bool,
+    ) {
+        if let Some(trace) = &mut self.trace {
+            trace.viewer.sent(id, from, to, msg, dropped);
+        }
     }
 
     fn snapshot(&self, node_id: NodeID) -> Option<Snapshot> {
         let storage: &dyn ReadStorage<TestScheme, TestCommand> =
             self.state.nodes.get(&node_id)?.storage();
-        let high_qc = storage.get_high_qc().expect(READ);
-        let view = storage.get_cur_view().expect(READ);
+        let high_qc = storage.get_high_qc().expect("in-memory storage read failed");
+        let view = storage.get_cur_view().expect("in-memory storage read failed");
         Some(Snapshot {
             view,
             high_qc: high_qc.view(),
-            locked: storage.get_locked_qc().expect(READ).view(),
-            exec: storage.get_exec_height().expect(READ),
-            proposed: storage.get_proposed_view().expect(READ) == view,
+            locked: storage.get_locked_qc().expect("in-memory storage read failed").view(),
+            exec: storage.get_exec_height().expect("in-memory storage read failed"),
+            proposed: storage.get_proposed_view().expect("in-memory storage read failed") == view,
             missing_high_qc_block: storage
                 .get_block_by_hash(&high_qc.block())
-                .expect(READ)
+                .expect("in-memory storage read failed")
                 .is_none(),
         })
     }
@@ -717,7 +801,7 @@ where
         Ok(effects)
     }
 
-    fn execute_effects<DP: DeliveryPolicy<CS>>(
+    pub fn execute_effects<DP: DeliveryPolicy<CS>>(
         &mut self,
         now: CS::Clock,
         node_id: NodeID,
@@ -728,7 +812,7 @@ where
             return Ok(());
         }
         for envelope in effects.net {
-            let bytes = envelope.msg.encode();
+            let bytes = Bytes::from(envelope.msg.encode());
             let recipients: Vec<NodeID> = match envelope.to {
                 Recipient::All => {
                     let mut all: Vec<NodeID> = self
@@ -748,7 +832,7 @@ where
                 let at = if to == node_id {
                     Some(now)
                 } else {
-                    let packet = Packet {
+                    let packet = DeliveryPacket {
                         to,
                         payload: Payload::Message {
                             from: node_id,
@@ -759,17 +843,15 @@ where
                 };
                 let id = self.next_message_id;
                 self.next_message_id += 1;
-                if let Some(trace) = &mut self.trace {
-                    trace
-                        .viewer
-                        .sent(id, node_id, to, &envelope.msg, at.is_none());
-                }
+                self.record_sent(id, node_id, to, &envelope.msg, at.is_none());
                 if let Some(at) = at {
                     let event = Event::Deliver {
                         id,
-                        from: node_id,
-                        to,
-                        bytes: bytes.clone(),
+                        packet: Packet {
+                            from: node_id,
+                            to,
+                            bytes: bytes.clone(),
+                        },
                     };
                     self.state.timeline.add_event(event, at);
                 }
@@ -791,7 +873,7 @@ where
             if blocks.is_empty() {
                 continue;
             }
-            let packet = Packet {
+            let packet = DeliveryPacket {
                 to: node_id,
                 payload: Payload::Sync { digest: &digest },
             };
@@ -834,7 +916,7 @@ where
         &self,
         policy: &mut DP,
         now: CS::Clock,
-        packet: &Packet,
+        packet: &DeliveryPacket,
     ) -> Option<CS::Clock> {
         let context = DeliveryContext {
             now,
@@ -846,7 +928,7 @@ where
         }
     }
 
-    fn missing_branch(&self, node_id: NodeID, digest: TestDigest) -> Vec<Vec<u8>> {
+    pub fn missing_branch(&self, node_id: NodeID, digest: TestDigest) -> Vec<Vec<u8>> {
         let lookup = |id: &NodeID, hash: &TestDigest| {
             ReadStorage::<TestScheme, TestCommand>::get_block_by_hash(
                 self.state.nodes[id].storage(),
