@@ -1,4 +1,4 @@
-use crate::network::network::{Network, NetworkEvent, SendError};
+use crate::network::network::{Network, NetworkEvent, Packet, SendError};
 use crate::network::peer::PeerKey;
 use bytes::Bytes;
 use codec::{Decode, Encode};
@@ -50,8 +50,12 @@ impl MemoryNetwork {
 
     fn deliver(&self, to: NodeID, bytes: Bytes) -> Result<(), SendError> {
         let peer = self.peers.get(&to).ok_or(SendError::UnknownRecipient(to))?;
-        peer.send(NetworkEvent::Message { from: self.id, bytes })
-            .map_err(|_| SendError::NotConnected(to))
+        peer.send(NetworkEvent::Packet(Packet {
+            from: self.id,
+            to,
+            bytes,
+        }))
+        .map_err(|_| SendError::NotConnected(to))
     }
 }
 
@@ -85,7 +89,7 @@ mod tests {
         let mut nets = MemoryNetwork::connect((0..3).map(NodeID::from));
         nets[0].broadcast(Bytes::from_static(b"hi")).unwrap();
         for net in &mut nets {
-            let Some(NetworkEvent::Message { from, bytes }) = net.next().await else {
+            let Some(NetworkEvent::Packet(Packet { from, bytes, .. })) = net.next().await else {
                 panic!("no message");
             };
             assert_eq!(from, NodeID::from(0));

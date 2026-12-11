@@ -1,6 +1,10 @@
-use crate::mocks::scheme::{TestCommand, TestScheme, qc};
-use crate::types::crypto::Notary;
+use crate::mocks::scheme::{TestCommand, TestDigest, TestScheme, TestSignature};
+use crate::types::certificate::{BlockQC, QuorumCertificate};
+use crate::types::crypto::{Notary, Signable};
 use crate::types::genesis::{GenesisConfig, genesis_hash};
+use crate::types::vote::Vote;
+use hotstuff_crypto::sign::{Certificate, PartialSignature, Scheme};
+use hotstuff_types::node::NodeID;
 use std::sync::Arc;
 
 pub fn genesis_config(n: u32, tag: &str) -> GenesisConfig<TestScheme, TestCommand> {
@@ -8,10 +12,19 @@ pub fn genesis_config(n: u32, tag: &str) -> GenesisConfig<TestScheme, TestComman
     let cmd = TestCommand(0);
     let hash = genesis_hash(&notary, &cmd, tag.as_bytes());
     GenesisConfig {
-        qc: qc(&TestScheme { n, id: None }, 0, hash),
+        qc: genesis_qc(&TestScheme { n, id: None }, hash),
         cmd,
         tag: tag.to_string(),
     }
+}
+
+pub fn genesis_qc(scheme: &TestScheme, block: TestDigest) -> BlockQC<TestScheme> {
+    let subject = Vote { view: 0, block };
+    let digest = subject.digest(scheme);
+    let partials =
+        (0..scheme.n).map(|i| PartialSignature::new(NodeID::from(i), TestSignature));
+    let raw = Certificate::new(digest, scheme.aggregate(digest, partials).unwrap());
+    QuorumCertificate { subject, raw }
 }
 
 #[cfg(test)]

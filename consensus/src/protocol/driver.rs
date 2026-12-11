@@ -1,4 +1,4 @@
-use crate::network::message::{Envelope, Message, Recipient};
+use crate::types::message::{Envelope, Message, Recipient};
 use crate::protocol::collector::CollectorInput::GenericVoteInput;
 use crate::protocol::collector::{
     Collector, CollectorInput, CollectorOutput, GenericCollectorOutput, TimeoutCollectorOutput,
@@ -154,7 +154,7 @@ impl<
         &mut self,
         storage: &mut DB,
         mempool: &mut M,
-        evt: DriverInput<S, C>,
+        input: DriverInput<S, C>,
     ) -> Result<DriverResult<S, C, PM::Clock>, KVError> {
         let mut result = DriverResult {
             net: Vec::new(),
@@ -163,7 +163,7 @@ impl<
             sync: Vec::new(),
             committed: Vec::new(),
         };
-        let mut stack = self.prepare_event(storage, evt, &mut result)?;
+        let mut stack = self.prepare_event(storage, input, &mut result)?;
         while let Some(task) = stack.pop() {
             if let Some(out) = self.process_input(storage, task, &mut result)? {
                 stack.extend(self.process_out(storage, mempool, out, &mut result)?);

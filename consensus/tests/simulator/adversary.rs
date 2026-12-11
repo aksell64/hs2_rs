@@ -4,7 +4,7 @@ use crate::rng::Randomness;
 use crate::simulator::{Duration, GlobalState};
 use anyhow::{Result, ensure};
 use hotstuff_consensus::mocks::scheme::{TestCommand, TestDigest, TestScheme};
-use hotstuff_consensus::network::message::Message;
+use hotstuff_consensus::types::message::Message as ProtocolMessage;
 use hotstuff_consensus::types::View;
 use hotstuff_consensus::types::clock::ClockSource;
 use hotstuff_types::node::NodeID;
@@ -127,7 +127,7 @@ pub type Ctx<'a> = DeliveryContext<'a, VirtualClock>;
 pub enum Payload<'a> {
     Message {
         from: NodeID,
-        msg: &'a Message<TestScheme, TestCommand>,
+        msg: &'a ProtocolMessage<TestScheme, TestCommand>,
     },
     Sync {
         digest: &'a TestDigest,
@@ -203,12 +203,12 @@ impl Packet<'_> {
     pub fn kind(&self) -> Kind {
         match self.payload {
             Payload::Message { msg, .. } => match msg {
-                Message::ProposalMsg(_) => Kind::Proposal,
-                Message::VoteMsg(_) => Kind::Vote,
-                Message::WishMsg(_) => Kind::Wish,
-                Message::StatusMsg { .. } => Kind::Status,
-                Message::TCMsg(_) => Kind::Tc,
-                Message::QCMsg(_) => Kind::Qc,
+                ProtocolMessage::ProposalMsg(_) => Kind::Proposal,
+                ProtocolMessage::VoteMsg(_) => Kind::Vote,
+                ProtocolMessage::WishMsg(_) => Kind::Wish,
+                ProtocolMessage::StatusMsg { .. } => Kind::Status,
+                ProtocolMessage::TCMsg(_) => Kind::Tc,
+                ProtocolMessage::QCMsg(_) => Kind::Qc,
             },
             Payload::Sync { .. } => Kind::Sync,
         }
@@ -217,12 +217,12 @@ impl Packet<'_> {
     pub fn view(&self) -> Option<View> {
         match self.payload {
             Payload::Message { msg, .. } => Some(match msg {
-                Message::ProposalMsg(proposal) => proposal.view,
-                Message::VoteMsg(vote) => vote.view(),
-                Message::WishMsg(wish) => wish.view(),
-                Message::StatusMsg { view, .. } => *view,
-                Message::TCMsg(tc) => tc.view(),
-                Message::QCMsg(qc) => qc.view(),
+                ProtocolMessage::ProposalMsg(proposal) => proposal.view,
+                ProtocolMessage::VoteMsg(vote) => vote.view(),
+                ProtocolMessage::WishMsg(wish) => wish.view(),
+                ProtocolMessage::StatusMsg { view, .. } => *view,
+                ProtocolMessage::TCMsg(tc) => tc.view(),
+                ProtocolMessage::QCMsg(qc) => qc.view(),
             }),
             Payload::Sync { .. } => None,
         }

@@ -34,6 +34,7 @@ module main {
   pure val GENESIS: Block = { hash: 0, parent: -1, height: 0, justify: GENESIS_QC }
 
   var nodes_states: NodeID -> NodeState
+
   // States of the same nodes before the last model step.
   var prev_nodes_states: NodeID -> NodeState
   var net: Network
@@ -102,7 +103,7 @@ module main {
     all {
       // Skip this step if there is no work to do.
       res.blocksync != blocksyncs.get(id),
-      nodes_states' = nodes_states.put(id, node.with("queue", res.inputs.concat(node.queue))),
+      nodes_states' = nodes_states.put(id, node.with("queue", node.queue.concat(res.inputs))),
       prev_nodes_states' = nodes_states,
       net' = net,
       qc_views' = qc_views,

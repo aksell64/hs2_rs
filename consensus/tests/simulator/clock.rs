@@ -1,4 +1,5 @@
 use crate::simulator::{Event, ManualClock};
+use hotstuff_consensus::network::network::Packet;
 use hotstuff_consensus::types::clock::ClockSource;
 use hotstuff_types::node::NodeID;
 use std::collections::{BTreeMap, VecDeque};
@@ -26,6 +27,58 @@ impl<CS: ClockSource> Timeline<CS> {
 
     pub fn add_event(&mut self, event: Event, fired_at: CS::Clock) {
         self.queue.entry(fired_at).or_default().push_back(event);
+    }
+
+    pub fn iter_packets_to(&self, node_id: NodeID) -> impl Iterator<Item = &Packet> {
+        self.queue
+            .values()
+            .flatten()
+            .filter_map(move |event| match event {
+                Event::Deliver { packet, .. } if packet.to == node_id => Some(packet),
+                _ => None,
+            })
+    }
+
+    pub fn take_packet_to_by_index(&mut self, node_id: NodeID, index: usize) -> Option<Packet> {
+        let (at, event_index) = self
+            .queue
+            .iter()
+            .flat_map(|(&at, events)| {
+                events
+                    .iter()
+                    .enumerate()
+                    .filter_map(move |(index, event)| match event {
+                        Event::Deliver { packet, .. } if packet.to == node_id => Some((at, index)),
+                        _ => None,
+                    })
+            })
+            .nth(index)?;
+
+        match self.take(at, event_index)? {
+            Event::Deliver { packet, .. } => Some(packet),
+            _ => None,
+        }
+    }
+
+    pub fn take_start(&mut self, node_id: NodeID) -> Option<Event> {
+        let mut starts = self.queue.iter().flat_map(|(&at, events)| {
+            events
+                .iter()
+                .enumerate()
+                .filter_map(move |(index, event)| match event {
+                    Event::Start { node_id: id } => (*id == node_id).then_some((at, index)),
+                    _ => None,
+                })
+        });
+
+        let first = starts.next()?;
+        assert!(
+            starts.next().is_none(),
+            "multiple Start events for {node_id:?}"
+        );
+
+        let (at, event_index) = first;
+        self.take(at, event_index)
     }
 
     pub fn cancel_sync(&mut self, id: NodeID) {

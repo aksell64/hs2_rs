@@ -1,5 +1,5 @@
 use hotstuff_consensus::mocks::scheme::{TestCommand, TestDigest, TestScheme};
-use hotstuff_consensus::network::message::Message;
+use hotstuff_consensus::types::message::Message as ProtocolMessage;
 use hotstuff_consensus::protocol::leaders::{LeaderPolicy, RoundRobin};
 use hotstuff_consensus::types::View;
 use hotstuff_consensus::types::block::Block;
@@ -286,10 +286,10 @@ impl ViewerTrace {
         id: u64,
         from: NodeID,
         to: NodeID,
-        msg: &Message<TestScheme, TestCommand>,
+        msg: &ProtocolMessage<TestScheme, TestCommand>,
         dropped: bool,
     ) {
-        if let Message::ProposalMsg(proposal) = msg {
+        if let ProtocolMessage::ProposalMsg(proposal) = msg {
             self.block(&proposal.block, Some(proposal.view), Some(from));
         }
         if dropped {
@@ -427,19 +427,19 @@ impl ViewerTrace {
         }
     }
 
-    fn message_block(&mut self, msg: &Message<TestScheme, TestCommand>) -> Option<u64> {
+    fn message_block(&mut self, msg: &ProtocolMessage<TestScheme, TestCommand>) -> Option<u64> {
         match msg {
-            Message::ProposalMsg(proposal) => Some(self.block_id(proposal.block.hash)),
-            Message::VoteMsg(vote) => Some(self.block_id(vote.block_hash())),
-            Message::StatusMsg { qc, .. } => Some(self.block_id(qc.block())),
-            Message::QCMsg(qc) => Some(self.block_id(qc.block())),
-            Message::WishMsg(_) | Message::TCMsg(_) => None,
+            ProtocolMessage::ProposalMsg(proposal) => Some(self.block_id(proposal.block.hash)),
+            ProtocolMessage::VoteMsg(vote) => Some(self.block_id(vote.block_hash())),
+            ProtocolMessage::StatusMsg { qc, .. } => Some(self.block_id(qc.block())),
+            ProtocolMessage::QCMsg(qc) => Some(self.block_id(qc.block())),
+            ProtocolMessage::WishMsg(_) | ProtocolMessage::TCMsg(_) => None,
         }
     }
 
-    fn text(&mut self, msg: &Message<TestScheme, TestCommand>) -> String {
+    fn text(&mut self, msg: &ProtocolMessage<TestScheme, TestCommand>) -> String {
         match msg {
-            Message::ProposalMsg(proposal) => {
+            ProtocolMessage::ProposalMsg(proposal) => {
                 let block = &proposal.block;
                 format!(
                     "Proposal(v{}, b{} h{}, QC(b{}@v{}))",
@@ -450,37 +450,37 @@ impl ViewerTrace {
                     block.justify.view()
                 )
             }
-            Message::VoteMsg(vote) => {
+            ProtocolMessage::VoteMsg(vote) => {
                 format!(
                     "Vote(v{}, b{})",
                     vote.view(),
                     self.block_id(vote.block_hash())
                 )
             }
-            Message::WishMsg(wish) => format!("Wish(v{})", wish.view()),
-            Message::StatusMsg { qc, view } => {
+            ProtocolMessage::WishMsg(wish) => format!("Wish(v{})", wish.view()),
+            ProtocolMessage::StatusMsg { qc, view } => {
                 format!(
                     "Status(v{view}, QC(b{}@v{}))",
                     self.block_id(qc.block()),
                     qc.view()
                 )
             }
-            Message::TCMsg(tc) => format!("TC(v{})", tc.view()),
-            Message::QCMsg(qc) => {
+            ProtocolMessage::TCMsg(tc) => format!("TC(v{})", tc.view()),
+            ProtocolMessage::QCMsg(qc) => {
                 format!("QC(b{}@v{})", self.block_id(qc.block()), qc.view())
             }
         }
     }
 }
 
-fn kind(msg: &Message<TestScheme, TestCommand>) -> &'static str {
+fn kind(msg: &ProtocolMessage<TestScheme, TestCommand>) -> &'static str {
     match msg {
-        Message::ProposalMsg(_) => "Proposal",
-        Message::VoteMsg(_) => "Vote",
-        Message::WishMsg(_) => "Wish",
-        Message::StatusMsg { .. } => "Status",
-        Message::TCMsg(_) => "TC",
-        Message::QCMsg(_) => "QC",
+        ProtocolMessage::ProposalMsg(_) => "Proposal",
+        ProtocolMessage::VoteMsg(_) => "Vote",
+        ProtocolMessage::WishMsg(_) => "Wish",
+        ProtocolMessage::StatusMsg { .. } => "Status",
+        ProtocolMessage::TCMsg(_) => "TC",
+        ProtocolMessage::QCMsg(_) => "QC",
     }
 }
 
