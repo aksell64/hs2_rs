@@ -6,18 +6,22 @@ use hotstuff_crypto::sign::Certificate as RawCertificate;
 use hotstuff_crypto::sign::{AssemblyError, PartialSignature, Scheme};
 use std::sync::Arc;
 
-pub trait Signable: Encode {
+pub const VOTE_TAG: u8 = 0;
+pub const WISH_TAG: u8 = 1;
+pub const BLOCK_TAG: u8 = 2;
+pub const GENESIS_TAG: u8 = 3;
+pub const GENESIS_PARENT_TAG: u8 = 4;
+
+pub trait Hashable: Encode {
     const TAG: u8;
 
     fn digest<S: Scheme>(&self, scheme: &S) -> S::Digest {
-        let mut bytes = vec![Self::TAG];
-        self.encode_to(&mut bytes);
-        scheme.hash(&bytes)
+        scheme.hash_with_tag(Self::TAG, &self.encode())
     }
 }
 
-impl<S: Scheme> Signable for Vote<S> {
-    const TAG: u8 = 0;
+impl<S: Scheme> Hashable for Vote<S> {
+    const TAG: u8 = VOTE_TAG;
 }
 
 pub struct Notary<S: Scheme> {
@@ -41,17 +45,17 @@ impl<S: Scheme> Notary<S> {
         self.scheme.committee_size()
     }
 
-    pub fn sign<T: Signable>(&self, subject: T) -> Option<Signature<S, T>> {
+    pub fn sign<T: Hashable>(&self, subject: T) -> Option<Signature<S, T>> {
         let raw = self.scheme.sign(subject.digest(&*self.scheme))?;
         Some(Signature { subject, raw })
     }
 
-    pub fn verify_qc<T: Signable>(&self, qc: &QuorumCertificate<S, T>) -> bool {
+    pub fn verify_qc<T: Hashable>(&self, qc: &QuorumCertificate<S, T>) -> bool {
         qc.raw.data_hash() == qc.subject.digest(&*self.scheme)
             && self.scheme.verify_certificate(&qc.raw)
     }
 
-    pub fn verify_partial<T: Signable>(&self, partial: &Signature<S, T>) -> bool {
+    pub fn verify_partial<T: Hashable>(&self, partial: &Signature<S, T>) -> bool {
         self.scheme
             .verify_partial(partial.subject.digest(&*self.scheme), &partial.raw)
     }
@@ -60,7 +64,7 @@ impl<S: Scheme> Notary<S> {
         block.hash == self.block_hash(&block.parent, &block.cmd, &block.justify, block.height)
     }
 
-    pub fn aggregate<T: Signable>(
+    pub fn aggregate<T: Hashable>(
         &self,
         subject: T,
         partials: impl Iterator<Item = PartialSignature<S::Signature>>,
@@ -80,11 +84,15 @@ impl<S: Scheme> Notary<S> {
         justify: &BlockQC<S>,
         height: u64,
     ) -> S::Digest {
-        self.hash(&(parent, cmd, justify, height).encode())
+        self.hash_with_tag(BLOCK_TAG, &(parent, cmd, justify, height).encode())
     }
 
     pub fn hash(&self, bytes: &[u8]) -> S::Digest {
         self.scheme.hash(bytes)
+    }
+
+    pub fn hash_with_tag(&self, tag: u8, bytes: &[u8]) -> S::Digest {
+        self.scheme.hash_with_tag(tag, bytes)
     }
 }
 

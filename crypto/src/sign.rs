@@ -108,6 +108,13 @@ pub trait Scheme: Send + Sync + 'static {
 
     fn hash(&self, bytes: &[u8]) -> Self::Digest;
 
+    fn hash_with_tag(&self, tag: u8, bytes: &[u8]) -> Self::Digest {
+        let mut tagged = Vec::with_capacity(1 + bytes.len());
+        tagged.push(tag);
+        tagged.extend_from_slice(bytes);
+        self.hash(&tagged)
+    }
+
     fn committee_size(&self) -> u32;
 
     fn sign(&self, data_hash: Self::Digest) -> Option<PartialSignature<Self::Signature>>;

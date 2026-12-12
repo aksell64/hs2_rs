@@ -18,9 +18,9 @@ Status: success; deviates in 295 of 300 traces, the fork gets a QC (`tail_fork_w
 -      val parent = kv.block_by_hash.get(high_qc.block)
 +      val qc = if (is_byzantine(c.id)) c.qc_lock else high_qc
 +      val parent = kv.block_by_hash.get(qc.block)
--      val block = create_leaf(request.hash, parent.hash, high_qc, parent.height + 1)
-+      val block = create_leaf(request.hash, parent.hash, qc, parent.height + 1)
+-      val new_block = generate_block(generator, parent.hash, high_qc, parent.height + 1)
++      val new_block = generate_block(generator, parent.hash, qc, parent.height + 1)
        {
--        consensus: c.with("proposed_view", request.view),
-+        consensus: c.with("proposed_view", request.view).with("deviations", c.deviations + (if (qc.view < high_qc.view) 1 else 0)),
+-        consensus: c.with("proposed_view", view),
++        consensus: c.with("proposed_view", view).with("deviations", c.deviations + (if (qc.view < high_qc.view) 1 else 0)),
 ```

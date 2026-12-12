@@ -21,9 +21,9 @@ module main {
   pure val CORRECT: Set[NodeID] = RUNNING.exclude(BYZANTINE)
   // Allow generated faulty votes and proposals this many views ahead of the highest current view.
   pure val VIEW_WINDOW: View = 2
+  pure val HASH_WINDOW: int = 2
   const FAULTY_PERCENT: int
   const TIMER_PERCENT: int
-  pure val VARIANTS: Set[int] = 0.to(hash_variants - 1)
 
   pure val GENESIS_QC: CertifiedBlock = {
     certificate: { signature: QuorumCert(NODES) },
@@ -31,7 +31,7 @@ module main {
     view: 0,
   }
 
-  pure val GENESIS: Block = { hash: 0, parent: -1, height: 0, justify: GENESIS_QC }
+  pure val GENESIS: Block = { hash: 0, cmd: 0, parent: -1, height: 0, justify: GENESIS_QC }
 
   var nodes_states: NodeID -> NodeState
 
@@ -39,6 +39,7 @@ module main {
   var prev_nodes_states: NodeID -> NodeState
   var net: Network
   var blocksyncs: NodeID -> BlockSync
+  var block_generator: BlockGenerator
 
   var qc_views: QCViewCollector
   var all_qcs: Set[CertifiedBlock]
@@ -50,8 +51,6 @@ module main {
     )
 
   val VIEWS: Set[View] = 0.to(max_view + VIEW_WINDOW)
-  val HASHES: Set[Hash] =
-    tuples(VIEWS, NODES, VARIANTS).map(t => block_variant_hash(t._1, t._2, t._3))
 
   pure def init_node(id: NodeID): NodeState =
     {
@@ -70,6 +69,7 @@ module main {
     qc_views' = record_qc(Map(), GENESIS_QC),
     all_qcs' = Set(GENESIS_QC),
     blocksyncs' = RUNNING.mapBy(_ => init_blocksync),
+    block_generator' = init_block_generator(GENESIS),
   }
 
   action apply_step(id: NodeID, fifo_net: bool): bool = {
@@ -86,7 +86,7 @@ module main {
         | Some(input) => push_to_queue(node, input)
         | None => node
       }
-    val result = apply_state(queued, received.net)
+    val result = apply_state(queued, received.net, block_generator)
     all {
       nodes_states' = nodes_states.put(id, result.state),
       prev_nodes_states' = nodes_states,
@@ -94,6 +94,7 @@ module main {
       qc_views' = record_qcs_of(qc_views, result.state),
       all_qcs' = all_qcs.union(qcs_of(result.state)),
       blocksyncs' = blocksyncs.put(id, result.sync.foldl(blocksyncs.get(id), request_block)),
+      block_generator' = result.generator,
     }
   }
 
@@ -109,6 +110,7 @@ module main {
       qc_views' = qc_views,
       all_qcs' = all_qcs,
       blocksyncs' = blocksyncs.put(id, res.blocksync),
+      block_generator' = block_generator,
     }
 
 
@@ -137,17 +139,26 @@ module main {
     fire_lock_timer(id),
   }
 
-  val faulty_votes: Set[Packet] =
-    tuples(FAULTY, VIEWS, HASHES).map(t => { sender: t._1, msg: VoteMsg({ view: t._2, block: t._3 }) })
+  def faulty_votes(generator: BlockGenerator): Set[Packet] =
+    val hashes = 1.to(generator.next_hash - 1 + HASH_WINDOW)
+    tuples(FAULTY, VIEWS, hashes).map(t => { sender: t._1, msg: VoteMsg({ view: t._2, block: t._3 }) })
 
-  def faulty_proposals(qcs: Set[CertifiedBlock], blocks: Hash -> Block): Set[Packet] =
-    tuples(FAULTY, VIEWS, qcs, VARIANTS)
+  def faulty_proposals(qcs: Set[CertifiedBlock], generator: BlockGenerator): Set[Packet] =
+    val blocks = generator.blocks
+    val existing = tuples(FAULTY, VIEWS, blocks.keys().exclude(Set(GENESIS.hash)))
+      .filter(t => leader(t._2) == t._1)
+      .map(t => {
+        sender: t._1,
+        msg: ProposalMsg({ block: blocks.get(t._3), view: t._2 }),
+      })
+    val fresh = tuples(FAULTY, VIEWS, qcs)
       .filter(t => leader(t._2) == t._1 and blocks.keys().contains(t._3.block))
       .map(t => {
         sender: t._1,
         msg: ProposalMsg({
           block: {
-            hash: block_variant_hash(t._2, t._1, t._4),
+            hash: generator.next_hash,
+            cmd: generator.next_cmd,
             parent: t._3.block,
             height: blocks.get(t._3.block).height + 1,
             justify: t._3,
@@ -155,11 +166,24 @@ module main {
           view: t._2,
         }),
       })
+    existing.union(fresh)
+
+  pure def faulty_qcs(qcs: Set[CertifiedBlock]): Set[Packet] =
+    tuples(FAULTY, qcs).map(t => { sender: t._1, msg: QCMsg(t._2) })
 
   action deliver_faulty(id: NodeID): bool = {
-    val qc_packets = tuples(FAULTY, all_qcs).map(t => { sender: t._1, msg: QCMsg(t._2) })
-    val packets = faulty_votes.union(faulty_proposals(all_qcs, all_blocks(nodes_states))).union(qc_packets)
+    val packets = faulty_votes(block_generator)
+      .union(faulty_proposals(all_qcs, block_generator))
+      .union(faulty_qcs(all_qcs))
     nondet packet = packets.oneOf()
+    val updated_generator = match packet.msg {
+      | ProposalMsg(proposal) =>
+        if (proposal.block.hash == block_generator.next_hash)
+          generate_block(block_generator, proposal.block.parent, proposal.block.justify, proposal.block.height).generator
+        else
+          block_generator
+      | _ => block_generator
+    }
     all {
       nodes_states' = nodes_states.put(id, push_to_queue(nodes_states.get(id), packet_to_input(packet))),
       prev_nodes_states' = nodes_states,
@@ -167,6 +191,7 @@ module main {
       qc_views' = qc_views,
       all_qcs' = all_qcs,
       blocksyncs' = blocksyncs,
+      block_generator' = updated_generator,
     }
   }
 
@@ -262,6 +287,7 @@ module main {
     qc_views' = qc_views,
     all_qcs' = all_qcs,
     blocksyncs' = blocksyncs,
+    block_generator' = block_generator,
   }
 
   val agreement_inv = agreement(CORRECT.mapBy(id => nodes_states.get(id)))

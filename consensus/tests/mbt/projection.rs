@@ -7,7 +7,7 @@ use hotstuff_consensus::storage::ReadStorage;
 use hotstuff_consensus::types::View;
 use hotstuff_consensus::types::block::{Block, Proposal};
 use hotstuff_consensus::types::certificate::{BlockQC, QuorumCertificate};
-use hotstuff_consensus::types::crypto::{Notary, Signable};
+use hotstuff_consensus::types::crypto::{Hashable, Notary};
 use hotstuff_consensus::types::message::Message;
 use hotstuff_consensus::types::vote::Vote;
 use hotstuff_consensus::types::wish::Wish;
@@ -297,7 +297,7 @@ fn project_spec_qc(adapter: &Adapter, notary: &Notary<S>, qc: SpecQC) -> Result<
     )
 }
 
-fn project_spec_cert<T: Signable>(
+fn project_spec_cert<T: Hashable>(
     notary: &Notary<S>,
     subject: T,
     certificate: SpecCert,

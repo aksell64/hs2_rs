@@ -41,13 +41,43 @@ module types {
 
   type Block = {
     hash: Hash,
+    cmd: int,
     parent: Hash,
     height: Height,
     justify: CertifiedBlock
   }
 
+  type BlockGenerator = {
+    next_hash: Hash,
+    next_cmd: int,
+    blocks: Hash -> Block,
+  }
+
+  pure def init_block_generator(genesis: Block): BlockGenerator = {
+    next_hash: genesis.hash + 1,
+    next_cmd: genesis.cmd + 1,
+    blocks: Map(genesis.hash -> genesis),
+  }
+
+  pure def generate_block(generator: BlockGenerator, parent: Hash, qc: CertifiedBlock, height: Height): { block: Block, generator: BlockGenerator } =
+    val block = {
+      hash: generator.next_hash,
+      cmd: generator.next_cmd,
+      parent: parent,
+      height: height,
+      justify: qc,
+    }
+    {
+      block: block,
+      generator: {
+        next_hash: generator.next_hash + 1,
+        next_cmd: generator.next_cmd + 1,
+        blocks: generator.blocks.put(block.hash, block),
+      },
+    }
+
   pure def create_leaf(hash: Hash, parent: Hash, qc: CertifiedBlock, height: Height): Block = {
-    {hash: hash, parent: parent, justify: qc, height: height}
+    {hash: hash, cmd: hash, parent: parent, justify: qc, height: height}
   }
 
   type GenericVote = {
@@ -61,13 +91,6 @@ module types {
 
   pure def quorum(n: int): int =
     if (n - f(n) > 1) n - f(n) else 1
-
-  pure val hash_variants: int = 2
-
-  pure def block_variant_hash(view: View, proposer: NodeID, version: int): Hash =
-    (view * committee_size + proposer) * hash_variants + version
-
-  pure def block_hash(view: View, proposer: NodeID): Hash = block_variant_hash(view, proposer, 0)
 
   pure def timeout_quorum(n: int): int = 2 * f(n) + 1
 

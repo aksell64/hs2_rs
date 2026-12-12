@@ -1,16 +1,17 @@
 use crate::types::View;
 use crate::types::block::{Block, Command};
 use crate::types::certificate::{BlockQC, QuorumCertificate};
-use crate::types::crypto::Signable;
+use crate::types::crypto::{BLOCK_TAG, Hashable};
 use crate::types::vote::Vote;
-use codec::{Decode, Encode};
+use codec::{Decode, DecodeAll, Encode};
 use hotstuff_crypto::sign::{
     AggregateSignature, AssemblyError, Certificate, Digest, PartialSignature, Scheme, Signature,
 };
 use hotstuff_types::node::NodeID;
 use hotstuff_types::threshold::{Quorum, Threshold};
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::hash::{DefaultHasher, Hash, Hasher};
+use std::sync::{Arc, Mutex};
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Encode, Decode)]
 pub struct TestDigest(pub [u8; 4]);
@@ -81,6 +82,133 @@ impl Scheme for TestScheme {
     }
 
     fn verify_aggregate<T: Threshold>(&self, data_hash: TestDigest, aggregate: &TestAggregate) -> bool {
+        aggregate.subject == data_hash && aggregate.signers.len() as u32 >= T::required(self.n)
+    }
+}
+
+#[derive(Clone)]
+pub struct IncrementalScheme {
+    pub n: u32,
+    pub id: Option<NodeID>,
+    blocks: Arc<Mutex<BlocksRegistry>>,
+}
+
+#[derive(Default)]
+struct BlocksRegistry {
+    next_hash: u64,
+    blocks: HashMap<TestDigest, Block<IncrementalScheme, TestCommand>>,
+}
+
+impl IncrementalScheme {
+    pub fn shared(n: u32) -> Self {
+        Self {
+            n,
+            id: None,
+            blocks: Arc::new(Mutex::new(BlocksRegistry::default())),
+        }
+    }
+
+    pub fn for_node(&self, id: NodeID) -> Self {
+        Self {
+            id: Some(id),
+            ..self.clone()
+        }
+    }
+
+    pub fn get_block(&self, hash: TestDigest) -> Option<Block<Self, TestCommand>> {
+        self.blocks
+            .lock()
+            .expect("incremental block registry poisoned")
+            .blocks
+            .get(&hash)
+            .cloned()
+    }
+}
+
+impl Scheme for IncrementalScheme {
+    type Signature = TestSignature;
+    type Digest = TestDigest;
+    type Aggregate = TestAggregate;
+
+    fn hash(&self, bytes: &[u8]) -> TestDigest {
+        TestScheme {
+            n: self.n,
+            id: self.id,
+        }
+        .hash(bytes)
+    }
+
+    fn hash_with_tag(&self, tag: u8, bytes: &[u8]) -> TestDigest {
+        if tag != BLOCK_TAG {
+            return TestScheme {
+                n: self.n,
+                id: self.id,
+            }
+            .hash_with_tag(tag, bytes);
+        }
+        let (parent, cmd, justify, height) =
+            <(TestDigest, TestCommand, BlockQC<Self>, u64)>::decode_all(&mut &bytes[..])
+                .expect("invalid block hash input");
+        let mut registry = self
+            .blocks
+            .lock()
+            .expect("incremental block registry poisoned");
+        let encoded_justify = justify.encode();
+        if let Some(block) = registry.blocks.values().find(|block| {
+            block.parent == parent
+                && block.cmd == cmd
+                && block.height == height
+                && block.justify.encode() == encoded_justify
+        }) {
+            return block.hash;
+        }
+        let hash =
+            digest(u32::try_from(registry.next_hash).expect("incremental hash space exhausted"));
+        registry.blocks.insert(
+            hash,
+            Block {
+                parent,
+                cmd,
+                justify,
+                height,
+                hash,
+            },
+        );
+        registry.next_hash += 1;
+        hash
+    }
+
+    fn committee_size(&self) -> u32 {
+        self.n
+    }
+
+    fn sign(&self, _: TestDigest) -> Option<PartialSignature<TestSignature>> {
+        self.id.map(|id| PartialSignature::new(id, TestSignature))
+    }
+
+    fn verify_partial(&self, _: TestDigest, _: &PartialSignature<TestSignature>) -> bool {
+        true
+    }
+
+    fn aggregate<I>(
+        &self,
+        data_hash: TestDigest,
+        partials: I,
+    ) -> Result<TestAggregate, AssemblyError>
+    where
+        I: Iterator<Item = PartialSignature<TestSignature>>,
+    {
+        Ok(TestAggregate {
+            subject: data_hash,
+            signers: partials.map(|partial| partial.node_id()).collect(),
+        })
+    }
+
+    fn verify_aggregate<T: Threshold>(
+        &self,
+        data_hash: TestDigest,
+        aggregate: &TestAggregate,
+    ) -> bool {
         aggregate.subject == data_hash && aggregate.signers.len() as u32 >= T::required(self.n)
     }
 }

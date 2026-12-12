@@ -1,6 +1,6 @@
 use crate::mocks::scheme::{TestCommand, TestDigest, TestScheme, TestSignature};
 use crate::types::certificate::{BlockQC, QuorumCertificate};
-use crate::types::crypto::{Notary, Signable};
+use crate::types::crypto::{Hashable, Notary};
 use crate::types::genesis::{GenesisConfig, genesis_hash};
 use crate::types::vote::Vote;
 use hotstuff_crypto::sign::{Certificate, PartialSignature, Scheme};

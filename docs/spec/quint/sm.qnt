@@ -21,6 +21,7 @@ module state_machine {
     state: NodeState,
     net: Network,
     sync: List[Hash],
+    generator: BlockGenerator,
   }
 
   pure def packet_to_input(packet: Packet): DriverInput =
@@ -78,11 +79,11 @@ module state_machine {
       | ClearViewTimersBelow(v) => state.with("view_timers", state.view_timers.filter(w => w >= v))
     }
 
-  pure def apply_state(state: NodeState, net: Network): StepResult =
+  pure def apply_state(state: NodeState, net: Network, generator: BlockGenerator): StepResult =
     val popped = pop_from_queue(state)
     match popped.input {
       | Some(input) =>
-        val res = apply_driver(popped.state.driver, popped.state.kv, input)
+        val res = apply_driver(popped.state.driver, popped.state.kv, input, generator)
         val updated = popped.state.with("driver", res.driver).with("kv", res.kv)
         val replayed = res.replay.foldl(updated, push_to_queue_front)
         val applied_state = res.timers.foldl(replayed, apply_timer)
@@ -91,7 +92,8 @@ module state_machine {
           state: applied_state,
           net: applied_network,
           sync: res.sync,
+          generator: res.generator,
         }
-      | None => { state: popped.state, net: net, sync: [] }
+      | None => { state: popped.state, net: net, sync: [], generator: generator }
     }
 }

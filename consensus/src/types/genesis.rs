@@ -1,6 +1,6 @@
 use crate::types::block::{Block, Command};
 use crate::types::certificate::BlockQC;
-use crate::types::crypto::Notary;
+use crate::types::crypto::{GENESIS_PARENT_TAG, GENESIS_TAG, Notary};
 use codec::Encode;
 use hotstuff_crypto::sign::Scheme;
 
@@ -11,11 +11,11 @@ pub struct GenesisConfig<S: Scheme, C: Command> {
 }
 
 pub fn genesis_hash<S: Scheme, C: Command>(notary: &Notary<S>, cmd: &C, salt: &[u8]) -> S::Digest {
-    notary.hash(&(salt, cmd).encode())
+    notary.hash_with_tag(GENESIS_TAG, &(salt, cmd).encode())
 }
 
 pub fn genesis_parent<S: Scheme>(notary: &Notary<S>) -> S::Digest {
-    notary.hash(&[])
+    notary.hash_with_tag(GENESIS_PARENT_TAG, &[])
 }
 
 pub fn genesis_block<S: Scheme, C: Command>(

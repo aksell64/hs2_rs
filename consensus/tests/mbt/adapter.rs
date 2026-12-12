@@ -10,7 +10,10 @@ use hotstuff_consensus::storage::ReadStorage;
 use hotstuff_consensus::timer::service::TimerEvent;
 use hotstuff_consensus::types::View;
 use hotstuff_consensus::types::block::Block;
+use hotstuff_consensus::types::certificate::BlockQC;
+use hotstuff_consensus::types::crypto::Notary;
 use hotstuff_consensus::types::message::Message;
+use hotstuff_crypto::sign::Scheme;
 use hotstuff_types::node::NodeID;
 use quint_connect::*;
 use std::collections::{BTreeMap, HashMap};
@@ -18,6 +21,63 @@ use std::collections::{BTreeMap, HashMap};
 pub type S = TestScheme;
 pub type C = TestCommand;
 pub type Replica = crate::simulator::Replica<VirtualClock>;
+
+pub struct BlockGenerator<S: Scheme> {
+    notary: Notary<S>,
+    next_cmd: u64,
+    blocks: HashMap<S::Digest, Block<S, TestCommand>>,
+}
+
+impl<S: Scheme> BlockGenerator<S> {
+    pub fn new(notary: Notary<S>, genesis: Block<S, TestCommand>) -> Result<Self> {
+        let next_cmd = genesis
+            .cmd
+            .0
+            .checked_add(1)
+            .context("command space exhausted")?;
+        Ok(Self {
+            notary,
+            next_cmd,
+            blocks: HashMap::from([(genesis.hash, genesis)]),
+        })
+    }
+
+    pub fn notary(&self) -> &Notary<S> {
+        &self.notary
+    }
+
+    pub fn blocks(&self) -> &HashMap<S::Digest, Block<S, TestCommand>> {
+        &self.blocks
+    }
+
+    pub fn generate_block(
+        &mut self,
+        parent: S::Digest,
+        qc: BlockQC<S>,
+        height: u64,
+    ) -> Result<Block<S, TestCommand>> {
+        let next_cmd = self
+            .next_cmd
+            .checked_add(1)
+            .context("command space exhausted")?;
+        let cmd = TestCommand(self.next_cmd);
+        let hash = self.notary.block_hash(&parent, &cmd, &qc, height);
+        ensure!(
+            !self.blocks.contains_key(&hash),
+            "generated block hash {hash:?} is already registered"
+        );
+        let block = Block {
+            parent,
+            cmd,
+            justify: qc,
+            height,
+            hash,
+        };
+        self.blocks.insert(hash, block.clone());
+        self.next_cmd = next_cmd;
+        Ok(block)
+    }
+}
 
 pub struct Adapter {
     committee_size: u32,
