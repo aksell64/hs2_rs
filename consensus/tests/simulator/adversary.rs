@@ -1,6 +1,6 @@
 use crate::dsl::{NodeSelector, VirtualClock};
 use crate::rng::Randomness;
-use crate::simulator::{Context, Duration, GlobalState, NodeEffects, Packet, Replica, no_effects};
+use crate::types::{Context, Duration, GlobalState, NodeEffects, Packet, Replica, no_effects};
 use anyhow::{Result, ensure};
 use hotstuff_consensus::mocks::kv::MemoryKV;
 use hotstuff_consensus::mocks::mempool::TestMempool;

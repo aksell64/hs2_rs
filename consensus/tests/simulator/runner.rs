@@ -1,6 +1,7 @@
 use anyhow::{Context as _, Result, bail, ensure};
 use crate::adversary::{Adversary, DeliveryPolicy, StableDelay};
-use crate::simulator::{Context, GlobalState, ManualClock, NodeStorage, Simulator};
+use crate::simulator::Simulator;
+use crate::types::{Context, GlobalState, ManualClock, NodeStorage};
 use hotstuff_consensus::mocks::mempool::TestMempool;
 use hotstuff_consensus::mocks::scheme::{TestCommand, TestScheme};
 use hotstuff_consensus::types::block::Command;

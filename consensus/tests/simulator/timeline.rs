@@ -1,4 +1,4 @@
-use crate::simulator::{Event, ManualClock};
+use crate::types::{Event, ManualClock};
 use hotstuff_consensus::network::network::Packet;
 use hotstuff_consensus::types::clock::ClockSource;
 use hotstuff_types::node::NodeID;

@@ -1,6 +1,7 @@
 use anyhow::{Context as _, Result, bail};
 use crate::rng::{Randomness, SplitMix64};
-use crate::simulator::{Context, GlobalState, ManualClock, Replica, Simulator};
+use crate::simulator::Simulator;
+use crate::types::{Context, GlobalState, ManualClock, Replica};
 use crate::trace::{Trace, node, record_violation, with_name};
 use hotstuff_consensus::mocks::genesis::genesis_config;
 use hotstuff_consensus::mocks::kv::MemoryKV;

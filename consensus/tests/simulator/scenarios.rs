@@ -6,7 +6,7 @@ use super::dsl::*;
 use super::invariants::*;
 use super::rng::Randomness;
 use super::runner::{Env, Runner};
-use super::simulator::{Packet, Payload};
+use super::types::{Packet, Payload};
 use anyhow::{Context as _, Result, ensure};
 use hotstuff_consensus::mocks::scheme::{TestCommand, TestScheme};
 use hotstuff_consensus::mocks::timeouts::FixedPolicy;

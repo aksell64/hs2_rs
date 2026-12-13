@@ -4,15 +4,17 @@ use crate::adversary::{
 use crate::dsl::COMMAND_SPACE;
 use crate::rng::Randomness;
 use crate::timeline::Timeline;
+use crate::types::{
+    Commit, Context, Duration, Event, GlobalState, ManualClock, NodeEffects, NodeStorage, Packet,
+    Payload, ProcessEventResult, Replica, merge_effects, no_effects,
+};
 use crate::trace::{Snapshot, Trace, describe, node};
-use crate::viewer::NodeSnapshot;
 use anyhow::{Context as _, Result, anyhow, ensure};
 use bytes::Bytes;
 use codec::{DecodeAll, Encode};
 use hotstuff_consensus::mocks::genesis::genesis_config;
-use hotstuff_consensus::mocks::kv::MemoryKV;
 use hotstuff_consensus::mocks::mempool::TestMempool;
-use hotstuff_consensus::mocks::scheme::{TestCommand, TestDigest, TestScheme};
+use hotstuff_consensus::mocks::scheme::{TestCommand, TestScheme};
 use hotstuff_consensus::mocks::timeouts::FixedPolicy;
 use hotstuff_consensus::types::message::{Message as ProtocolMessage, Recipient};
 use hotstuff_consensus::network::network::Packet as NetworkPacket;
@@ -20,10 +22,8 @@ use hotstuff_consensus::protocol::driver::DriverInput;
 use hotstuff_consensus::protocol::leaders::RoundRobin;
 use hotstuff_consensus::sm::{Effects, NodeState};
 use hotstuff_consensus::storage::ReadStorage;
-use hotstuff_consensus::storage::kv_storage::KVStorage;
 use hotstuff_consensus::timer::queue::TimerQueue;
 use hotstuff_consensus::timer::service::{TimerCommand, TimerEvent};
-use hotstuff_consensus::types::View;
 use hotstuff_consensus::types::block::{Block, Command};
 use hotstuff_consensus::types::mempool::Mempool;
 use hotstuff_consensus::types::genesis::GenesisConfig;
@@ -34,318 +34,6 @@ use hotstuff_types::node::NodeID;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Debug;
 use std::sync::Arc;
-
-pub type NodeStorage = KVStorage<MemoryKV<Vec<u8>, Vec<u8>>>;
-
-pub type Replica<CS, S = TestScheme, C = TestCommand, M = TestMempool> =
-    NodeState<S, C, NodeStorage, M, FixedPolicy<<CS as ClockSource>::Clock>, CS, RoundRobin>;
-
-pub type NodeEffects<CS, S = TestScheme, C = TestCommand> =
-    Effects<S, C, <CS as ClockSource>::Clock>;
-
-pub fn no_effects<S: Scheme, C: Command, CL: Clock>() -> Effects<S, C, CL> {
-    Effects {
-        net: Vec::new(),
-        timers: Vec::new(),
-        sync: Vec::new(),
-        committed: Vec::new(),
-    }
-}
-
-fn merge<S: Scheme, C: Command, CL: Clock>(into: &mut Effects<S, C, CL>, other: Effects<S, C, CL>) {
-    into.net.extend(other.net);
-    into.timers.extend(other.timers);
-    into.sync.extend(other.sync);
-    into.committed.extend(other.committed);
-}
-
-pub enum Payload<'a, S: Scheme = TestScheme, C: Command = TestCommand> {
-    Message {
-        from: NodeID,
-        msg: &'a ProtocolMessage<S, C>,
-    },
-    Sync {
-        digest: &'a S::Digest,
-    },
-}
-
-pub struct Packet<'a, S: Scheme = TestScheme, C: Command = TestCommand> {
-    pub to: NodeID,
-    pub payload: Payload<'a, S, C>,
-}
-
-impl<S: Scheme, C: Command> Packet<'_, S, C> {
-    pub fn from(&self) -> Option<NodeID> {
-        match self.payload {
-            Payload::Message { from, .. } => Some(from),
-            Payload::Sync { .. } => None,
-        }
-    }
-
-    pub fn view(&self) -> Option<View> {
-        match self.payload {
-            Payload::Message { msg, .. } => Some(match msg {
-                ProtocolMessage::ProposalMsg(proposal) => proposal.view,
-                ProtocolMessage::VoteMsg(vote) => vote.view(),
-                ProtocolMessage::WishMsg(wish) => wish.view(),
-                ProtocolMessage::StatusMsg { view, .. } => *view,
-                ProtocolMessage::TCMsg(tc) => tc.view(),
-                ProtocolMessage::QCMsg(qc) => qc.view(),
-            }),
-            Payload::Sync { .. } => None,
-        }
-    }
-}
-
-pub enum Event {
-    Start {
-        node_id: NodeID,
-    },
-    Deliver {
-        id: u64,
-        packet: NetworkPacket,
-    },
-    Synced {
-        node_id: NodeID,
-        blocks: Vec<Vec<u8>>,
-    },
-    Timer {
-        node_id: NodeID,
-        timer: TimerEvent,
-    },
-}
-
-pub struct ProcessEventResult {
-    label: Option<String>,
-    synced: Option<(usize, usize)>,
-}
-
-impl Event {
-    fn node_id(&self) -> NodeID {
-        match self {
-            Self::Start { node_id }
-            | Self::Synced { node_id, .. }
-            | Self::Timer { node_id, .. } => *node_id,
-            Self::Deliver { packet, .. } => packet.to,
-        }
-    }
-
-    fn action(&self) -> &'static str {
-        match self {
-            Event::Start { .. } => "start",
-            Event::Deliver { .. } => "deliver",
-            Event::Synced { .. } => "synced",
-            Event::Timer { timer, .. } => match timer {
-                TimerEvent::ViewTimeout(_) => "view_timeout",
-                TimerEvent::LockTimeout(_) => "lock_timeout",
-            },
-        }
-    }
-
-    fn message_id(&self) -> Option<u64> {
-        match self {
-            Event::Deliver { id, .. } => Some(*id),
-            _ => None,
-        }
-    }
-}
-
-pub trait ManualClock: ClockSource + Clone {
-    fn set(&self, now: Self::Clock);
-}
-
-pub struct Commit<CL, D = TestDigest> {
-    pub at: CL,
-    pub height: u64,
-    pub hash: D,
-}
-
-pub struct GlobalState<
-    CS: ClockSource,
-    S: Scheme = TestScheme,
-    C: Command = TestCommand,
-    M: Mempool<C> = TestMempool,
-> {
-    nodes: BTreeMap<NodeID, Replica<CS, S, C, M>>,
-    timeline: Timeline<CS>,
-    timers: BTreeMap<NodeID, TimerQueue<CS::Clock>>,
-    committee_size: u32,
-    unstarted: BTreeMap<NodeID, Replica<CS, S, C, M>>,
-    stable_net_delay: <<CS as ClockSource>::Clock as Clock>::Duration,
-    commits: BTreeMap<NodeID, Vec<Commit<CS::Clock, S::Digest>>>,
-    view_timeouts: u64,
-}
-
-pub struct Context<
-    'a,
-    CS: ClockSource,
-    S: Scheme = TestScheme,
-    C: Command = TestCommand,
-    M: Mempool<C> = TestMempool,
-> {
-    pub state: &'a GlobalState<CS, S, C, M>,
-    pub randomness: Randomness,
-    pub byzantine: &'a BTreeSet<NodeID>,
-}
-
-impl<CS: ClockSource, S: Scheme, C: Command, M: Mempool<C>> Context<'_, CS, S, C, M> {
-    pub fn honest_nodes(&self) -> impl Iterator<Item = NodeID> + '_ {
-        self.state.running().filter(|id| !self.is_byzantine(*id))
-    }
-
-    pub fn honest_unstarted(&self) -> impl Iterator<Item = NodeID> + '_ {
-        self.state
-            .unstarted
-            .keys()
-            .copied()
-            .filter(|id| !self.is_byzantine(*id))
-    }
-
-    pub fn is_byzantine(&self, node_id: NodeID) -> bool {
-        self.byzantine.contains(&node_id)
-    }
-
-    pub fn byzantine_nodes(&self) -> impl Iterator<Item = NodeID> + '_ {
-        self.byzantine.iter().copied()
-    }
-
-    pub fn honest_commit_logs(
-        &self,
-    ) -> impl Iterator<Item = (NodeID, &[Commit<CS::Clock, S::Digest>])> {
-        self.state
-            .commits
-            .iter()
-            .filter(|(id, _)| !self.is_byzantine(**id))
-            .map(|(id, log)| (*id, log.as_slice()))
-    }
-
-    pub fn honest_views(&self) -> impl Iterator<Item = (NodeID, View)> {
-        self.state
-            .nodes
-            .iter()
-            .filter(|(id, _)| !self.is_byzantine(**id))
-            .map(|(id, node)| {
-                let view = ReadStorage::<S, C>::get_cur_view(node.storage());
-                (*id, view.unwrap())
-            })
-    }
-}
-
-impl<CS: ClockSource, S: Scheme, C: Command, M: Mempool<C>> GlobalState<CS, S, C, M> {
-    pub fn committee_size(&self) -> u32 {
-        self.committee_size
-    }
-
-    pub fn clock(&self) -> &CS {
-        self.timeline.clock()
-    }
-
-    pub fn now(&self) -> CS::Clock {
-        self.timeline.now()
-    }
-
-    pub fn running(&self) -> impl Iterator<Item = NodeID> + '_ {
-        self.nodes.keys().copied()
-    }
-
-    pub fn replica(&self, node_id: NodeID) -> Option<&Replica<CS, S, C, M>> {
-        self.nodes.get(&node_id)
-    }
-
-    pub fn timeline(&self) -> &Timeline<CS> {
-        &self.timeline
-    }
-
-    pub fn timers(&self, node_id: NodeID) -> Option<&TimerQueue<CS::Clock>> {
-        self.timers.get(&node_id)
-    }
-
-    pub fn committed_height(&self, node_id: NodeID) -> u64 {
-        self.commits
-            .get(&node_id)
-            .and_then(|log| log.last())
-            .map_or(0, |commit| commit.height)
-    }
-
-    pub fn view_timeouts(&self) -> u64 {
-        self.view_timeouts
-    }
-
-    pub fn stable_net_delay(&self) -> Duration<CS> {
-        self.stable_net_delay
-    }
-
-    pub fn next_time(&self) -> Option<CS::Clock> {
-        self.timers
-            .values()
-            .filter_map(TimerQueue::next_deadline)
-            .chain(self.timeline.next_time())
-            .min()
-    }
-}
-
-impl<CS: ClockSource, S: Scheme, C: Command, M: Mempool<C>> GlobalState<CS, S, C, M>
-where
-    CS::Clock: Debug,
-{
-    fn stores_block(&self, id: NodeID, hash: &S::Digest) -> bool {
-        self.nodes.get(&id).is_some_and(|replica| {
-            let storage: &dyn ReadStorage<S, C> = replica.storage();
-            storage.get_block_by_hash(hash).expect("in-memory storage read failed").is_some()
-        })
-    }
-
-    fn node_snapshots(&self, known: &[S::Digest]) -> BTreeMap<NodeID, NodeSnapshot<S::Digest>> {
-        self.nodes
-            .iter()
-            .chain(&self.unstarted)
-            .map(|(id, replica)| (*id, self.node_snapshot(*id, replica, known)))
-            .collect()
-    }
-
-    fn node_snapshot(
-        &self,
-        id: NodeID,
-        replica: &Replica<CS, S, C, M>,
-        known: &[S::Digest],
-    ) -> NodeSnapshot<S::Digest> {
-        let storage: &dyn ReadStorage<S, C> = replica.storage();
-        let view = storage.get_cur_view().expect("in-memory storage read failed");
-        let high_qc = storage.get_high_qc().expect("in-memory storage read failed");
-        let lock = storage.get_locked_qc().expect("in-memory storage read failed");
-        let timers = self.timers.get(&id);
-        NodeSnapshot {
-            view,
-            leader: storage.get_cur_leader().expect("in-memory storage read failed"),
-            proposed: storage.get_proposed_view().expect("in-memory storage read failed") == view,
-            high_qc: (high_qc.view(), high_qc.block()),
-            lock: (lock.view(), lock.block()),
-            voted_view: storage.get_voted_view().expect("in-memory storage read failed"),
-            exec_height: storage.get_exec_height().expect("in-memory storage read failed"),
-            exec_hash: storage.get_exec_hash().expect("in-memory storage read failed"),
-            committed: self.commits.get(&id).map_or_else(Vec::new, |log| {
-                log.iter().map(|commit| commit.hash).collect()
-            }),
-            stored: known
-                .iter()
-                .copied()
-                .filter(|hash| storage.get_block_by_hash(hash).expect("in-memory storage read failed").is_some())
-                .collect(),
-            view_timers: timers.map_or_else(Vec::new, |timers| {
-                timers
-                    .view_timers()
-                    .iter()
-                    .map(|(view, deadline)| format!("v{view}@{deadline:?}"))
-                    .collect()
-            }),
-            lock_timer: timers
-                .and_then(TimerQueue::lock_timer)
-                .map(|timer| format!("v{}@{:?}", timer.view, timer.deadline)),
-        }
-    }
-}
-
-pub type Duration<CS> = <<CS as ClockSource>::Clock as Clock>::Duration;
 
 pub struct Simulator<
     CS: ClockSource,
@@ -840,7 +528,7 @@ where
         while let Some(input) = replica.pop_input() {
             let mut context = ByzantineContext::new(node_id, replica, state, randomness.clone());
             let result = (proxy.behavior)(&mut context, input)?;
-            merge(&mut effects, result);
+            merge_effects(&mut effects, result);
         }
         Ok(effects)
     }

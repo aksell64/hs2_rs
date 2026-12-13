@@ -1,5 +1,7 @@
 #[path = "../simulator/timeline.rs"]
 mod timeline;
+#[path = "../simulator/types.rs"]
+mod types;
 #[path = "../simulator/rng.rs"]
 mod rng;
 #[path = "../simulator/simulator.rs"]

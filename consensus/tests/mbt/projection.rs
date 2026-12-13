@@ -1,6 +1,6 @@
 use crate::adapter::Adapter;
 use crate::dsl::VirtualClock;
-use crate::simulator::Replica;
+use crate::types::Replica;
 use anyhow::{Context, anyhow, bail, ensure};
 use codec::{DecodeAll, Encode};
 use hotstuff_consensus::mocks::mempool::IncrementalMempool;

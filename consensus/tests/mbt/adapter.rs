@@ -1,7 +1,8 @@
 use crate::adversary::{Adversary, fixed};
 use crate::dsl::{Setup, VirtualClock};
 use crate::projection::{SpecPacket, project_spec_packet};
-use crate::simulator::{GlobalState, Simulator, no_effects};
+use crate::simulator::Simulator;
+use crate::types::{GlobalState, no_effects};
 use anyhow::{Context, anyhow, bail, ensure};
 use codec::DecodeAll;
 use hotstuff_consensus::mocks::genesis::genesis_config;

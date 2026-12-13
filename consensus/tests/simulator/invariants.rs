@@ -1,5 +1,5 @@
 use anyhow::{Context as _, Result, ensure};
-use crate::simulator::Context;
+use crate::types::Context;
 use hotstuff_consensus::storage::ReadStorage;
 use hotstuff_consensus::types::View;
 use hotstuff_consensus::types::block::Command;
