@@ -1,4 +1,4 @@
-use crate::adversary::fixed;
+use crate::adversary::{Adversary, fixed};
 use crate::dsl::{Setup, VirtualClock};
 use crate::projection::{SpecPacket, project_spec_packet};
 use crate::simulator::{GlobalState, Simulator, no_effects};
@@ -196,8 +196,10 @@ impl Adapter {
         }
 
         let now = self.state().now();
+        let mut adversary =
+            Adversary::new(self.faulty.iter().copied().map(u32::from)).delivery(fixed(0));
         self.sim_mut()
-            .execute_effects(now, node_id, effects, &mut fixed(0))
+            .execute_effects(now, node_id, effects, &mut adversary)
     }
 
     pub(super) fn fire_view_timer(&mut self, id: u32) -> Result<()> {

@@ -122,7 +122,6 @@ struct MessageRecord {
     channel: &'static str,
     send: usize,
     recv: Option<usize>,
-    dropped: bool,
 }
 
 #[derive(Serialize)]
@@ -288,13 +287,9 @@ impl<D: Digest> ViewerTrace<D> {
         from: NodeID,
         to: NodeID,
         msg: &ProtocolMessage<S, C>,
-        dropped: bool,
     ) {
         if let ProtocolMessage::ProposalMsg(proposal) = msg {
             self.block(&proposal.block, Some(proposal.view), Some(from));
-        }
-        if dropped {
-            self.tag("drop");
         }
         let record = MessageRecord {
             id,
@@ -306,7 +301,6 @@ impl<D: Digest> ViewerTrace<D> {
             channel: "net",
             send: self.current_step(),
             recv: None,
-            dropped,
         };
         self.messages.push(record);
     }

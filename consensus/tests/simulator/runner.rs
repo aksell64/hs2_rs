@@ -113,7 +113,7 @@ where
             notary,
             mempool,
             genesis,
-            &mut env.adversary.delivery,
+            &mut env.adversary,
         )?;
         self.check(env)
     }
@@ -162,16 +162,10 @@ where
         let committee_size = self.sim.state().committee_size();
         env.adversary
             .prepare_behaviors(committee_size, &self.sim.rng)?;
-        for id in env.adversary.byzantine.keys() {
+        for id in env.adversary.behaviors.keys() {
             ensure!(
-                env.adversary.byzantine_nodes.contains(id),
-                "{id:?} has a byzantine behavior but is not declared in Adversary::new"
-            );
-        }
-        for id in env.adversary.mutations.keys() {
-            ensure!(
-                u32::from(*id) < committee_size && !env.adversary.byzantine_nodes.contains(id),
-                "{id:?} has a mutation but is not a non-Byzantine committee member"
+                u32::from(*id) < committee_size,
+                "{id:?} has a behavior but is outside the committee"
             );
         }
         self.sim.trace_behaviors(&env.adversary);
@@ -232,7 +226,7 @@ where
         env: &mut Env<CS, DP>,
     ) -> Result<()> {
         self.sim
-            .recover_node(node_id, storage, &mut env.adversary.delivery)?;
+            .recover_node(node_id, storage, &mut env.adversary)?;
         self.check(env)
     }
 }

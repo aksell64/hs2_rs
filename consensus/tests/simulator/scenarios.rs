@@ -6,6 +6,7 @@ use super::dsl::*;
 use super::invariants::*;
 use super::rng::Randomness;
 use super::runner::{Env, Runner};
+use super::simulator::{Packet, Payload};
 use anyhow::{Context as _, Result, ensure};
 use hotstuff_consensus::mocks::scheme::{TestCommand, TestScheme};
 use hotstuff_consensus::mocks::timeouts::FixedPolicy;
@@ -402,9 +403,9 @@ fn isolated_honest_catches_up(seed: u64, verbose: bool) -> Result<()> {
             Payload::Sync { .. } => (packet.to == isolated, blocksync_delta),
         };
         if blocked && ctx.now < gst {
-            Fate::Delay(gst - ctx.now + delay)
+            gst - ctx.now + delay
         } else {
-            Fate::Delay(delay)
+            delay
         }
     };
     let mut env = Env::new()

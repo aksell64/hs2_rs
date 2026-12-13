@@ -1,4 +1,4 @@
-use crate::byzantine::ByzantineProxy;
+use crate::adversary::ByzantineProxy;
 use crate::simulator::no_effects;
 use anyhow::{Context as _, Result, ensure};
 use hotstuff_consensus::mocks::kv::MemoryKV;

@@ -1,10 +1,9 @@
 use crate::adversary::{
-    Adversary, DeliveryContext, DeliveryPolicy, Fate, Packet as DeliveryPacket, Payload,
+    Adversary, ByzantineContext, ByzantineProxy, DeliveryContext, DeliveryPolicy, chained_proxy,
 };
-use crate::byzantine::{ByzantineContext, ByzantineProxy, chained_proxy};
-use crate::clock::Timeline;
 use crate::dsl::COMMAND_SPACE;
 use crate::rng::Randomness;
+use crate::timeline::Timeline;
 use crate::trace::{Snapshot, Trace, describe, node};
 use crate::viewer::NodeSnapshot;
 use anyhow::{Context as _, Result, anyhow, ensure};
@@ -16,7 +15,7 @@ use hotstuff_consensus::mocks::mempool::TestMempool;
 use hotstuff_consensus::mocks::scheme::{TestCommand, TestDigest, TestScheme};
 use hotstuff_consensus::mocks::timeouts::FixedPolicy;
 use hotstuff_consensus::types::message::{Message as ProtocolMessage, Recipient};
-use hotstuff_consensus::network::network::Packet;
+use hotstuff_consensus::network::network::Packet as NetworkPacket;
 use hotstuff_consensus::protocol::driver::DriverInput;
 use hotstuff_consensus::protocol::leaders::RoundRobin;
 use hotstuff_consensus::sm::{Effects, NodeState};
@@ -60,13 +59,51 @@ fn merge<S: Scheme, C: Command, CL: Clock>(into: &mut Effects<S, C, CL>, other: 
     into.committed.extend(other.committed);
 }
 
+pub enum Payload<'a, S: Scheme = TestScheme, C: Command = TestCommand> {
+    Message {
+        from: NodeID,
+        msg: &'a ProtocolMessage<S, C>,
+    },
+    Sync {
+        digest: &'a S::Digest,
+    },
+}
+
+pub struct Packet<'a, S: Scheme = TestScheme, C: Command = TestCommand> {
+    pub to: NodeID,
+    pub payload: Payload<'a, S, C>,
+}
+
+impl<S: Scheme, C: Command> Packet<'_, S, C> {
+    pub fn from(&self) -> Option<NodeID> {
+        match self.payload {
+            Payload::Message { from, .. } => Some(from),
+            Payload::Sync { .. } => None,
+        }
+    }
+
+    pub fn view(&self) -> Option<View> {
+        match self.payload {
+            Payload::Message { msg, .. } => Some(match msg {
+                ProtocolMessage::ProposalMsg(proposal) => proposal.view,
+                ProtocolMessage::VoteMsg(vote) => vote.view(),
+                ProtocolMessage::WishMsg(wish) => wish.view(),
+                ProtocolMessage::StatusMsg { view, .. } => *view,
+                ProtocolMessage::TCMsg(tc) => tc.view(),
+                ProtocolMessage::QCMsg(qc) => qc.view(),
+            }),
+            Payload::Sync { .. } => None,
+        }
+    }
+}
+
 pub enum Event {
     Start {
         node_id: NodeID,
     },
     Deliver {
         id: u64,
-        packet: Packet,
+        packet: NetworkPacket,
     },
     Synced {
         node_id: NodeID,
@@ -380,7 +417,7 @@ where
                 .iter()
                 .map(|id| {
                     let names = adversary
-                        .byzantine
+                        .behaviors
                         .get(id)
                         .into_iter()
                         .flatten()
@@ -389,9 +426,10 @@ where
                     (u32::from(*id), names)
                 })
                 .collect();
-            let mutations = adversary
-                .mutations
+            let mutations: BTreeMap<_, Vec<_>> = adversary
+                .behaviors
                 .iter()
+                .filter(|(id, _)| !byzantine.contains(id))
                 .map(|(id, handlers)| {
                     (
                         u32::from(*id),
@@ -399,13 +437,13 @@ where
                     )
                 })
                 .collect();
-            trace.viewer.set_behaviors(byzantine, behaviors, mutations);
             let nodes: Vec<_> = byzantine.iter().copied().map(node).collect();
             trace.note(format!("byzantine = [{}]", nodes.join(", ")));
-            if !adversary.mutations.is_empty() {
-                let nodes: Vec<_> = adversary.mutations.keys().copied().map(node).collect();
+            if !mutations.is_empty() {
+                let nodes: Vec<_> = mutations.keys().map(|id| node(NodeID::from(*id))).collect();
                 trace.note(format!("mutated = [{}]", nodes.join(", ")));
             }
+            trace.viewer.set_behaviors(byzantine, behaviors, mutations);
         }
     }
 
@@ -477,7 +515,7 @@ where
         notary: Notary<S>,
         mempool: M,
         genesis: GenesisConfig<S, C>,
-        policy: &mut DP,
+        adversary: &mut Adversary<CS, DP, S, C, M>,
     ) -> Result<()> {
         let n = self.state.committee_size;
         ensure!(
@@ -506,7 +544,7 @@ where
         self.state.timers.insert(node_id, TimerQueue::new());
         let now = self.state.now();
         self.record_lifecycle_event(now, node_id, "recover", &effects);
-        self.execute_effects(now, node_id, effects, policy)?;
+        self.execute_effects(now, node_id, effects, adversary)?;
         self.record_nodes();
         Ok(())
     }
@@ -535,7 +573,7 @@ where
         let Some((node_id, now, effects)) = self.advance_next_time(adversary)? else {
             return Ok(false);
         };
-        self.execute_effects(now, node_id, effects, &mut adversary.delivery)?;
+        self.execute_effects(now, node_id, effects, adversary)?;
         self.record_nodes();
         Ok(true)
     }
@@ -590,7 +628,7 @@ where
                 (node_id, Vec::new(), traced.then(|| "start".to_owned()))
             }
             Event::Deliver {
-                packet: Packet { from, to, bytes },
+                packet: NetworkPacket { from, to, bytes },
                 ..
             } => {
                 let msg = ProtocolMessage::<S, C>::decode_all(&mut &bytes[..])
@@ -650,11 +688,7 @@ where
         let result = self.process_event(event)?;
 
         let mut executed_behaviors = Vec::new();
-        let handlers = if adversary.byzantine_nodes.contains(&node_id) {
-            adversary.byzantine.get_mut(&node_id)
-        } else {
-            adversary.mutations.get_mut(&node_id)
-        };
+        let handlers = adversary.behaviors.get_mut(&node_id);
         let mut proxy = handlers
             .filter(|proxies| !proxies.is_empty())
             .map(|proxies| {
@@ -755,10 +789,9 @@ where
         from: NodeID,
         to: NodeID,
         msg: &ProtocolMessage<S, C>,
-        dropped: bool,
     ) {
         if let Some(trace) = &mut self.trace {
-            trace.viewer.sent(id, from, to, msg, dropped);
+            trace.viewer.sent(id, from, to, msg);
         }
     }
 
@@ -806,7 +839,8 @@ where
         let mut effects = no_effects();
         while let Some(input) = replica.pop_input() {
             let mut context = ByzantineContext::new(node_id, replica, state, randomness.clone());
-            merge(&mut effects, (proxy.behavior)(&mut context, input)?);
+            let result = (proxy.behavior)(&mut context, input)?;
+            merge(&mut effects, result);
         }
         Ok(effects)
     }
@@ -816,7 +850,7 @@ where
         now: CS::Clock,
         node_id: NodeID,
         effects: Effects<S, C, CS::Clock>,
-        policy: &mut DP,
+        adversary: &mut Adversary<CS, DP, S, C, M>,
     ) -> Result<()> {
         if !self.state.nodes.contains_key(&node_id) {
             return Ok(());
@@ -840,31 +874,29 @@ where
 
             for to in recipients {
                 let at = if to == node_id {
-                    Some(now)
+                    now
                 } else {
-                    let packet = DeliveryPacket {
+                    let packet = Packet {
                         to,
                         payload: Payload::Message {
                             from: node_id,
                             msg: &envelope.msg,
                         },
                     };
-                    self.route(policy, now, &packet)
+                    self.route(&mut adversary.delivery, now, &packet)
                 };
                 let id = self.next_message_id;
                 self.next_message_id += 1;
-                self.record_sent(id, node_id, to, &envelope.msg, at.is_none());
-                if let Some(at) = at {
-                    let event = Event::Deliver {
-                        id,
-                        packet: Packet {
-                            from: node_id,
-                            to,
-                            bytes: bytes.clone(),
-                        },
-                    };
-                    self.state.timeline.add_event(event, at);
-                }
+                self.record_sent(id, node_id, to, &envelope.msg);
+                let event = Event::Deliver {
+                    id,
+                    packet: NetworkPacket {
+                        from: node_id,
+                        to,
+                        bytes: bytes.clone(),
+                    },
+                };
+                self.state.timeline.add_event(event, at);
             }
         }
 
@@ -883,15 +915,14 @@ where
             if blocks.is_empty() {
                 continue;
             }
-            let packet = DeliveryPacket {
+            let packet = Packet {
                 to: node_id,
                 payload: Payload::Sync { digest: &digest },
             };
-            if let Some(at) = self.route(policy, now, &packet) {
-                self.state
-                    .timeline
-                    .add_event(Event::Synced { node_id, blocks }, at);
-            }
+            let at = self.route(&mut adversary.delivery, now, &packet);
+            self.state
+                .timeline
+                .add_event(Event::Synced { node_id, blocks }, at);
         }
 
         if !effects.committed.is_empty() {
@@ -926,16 +957,14 @@ where
         &self,
         policy: &mut DP,
         now: CS::Clock,
-        packet: &DeliveryPacket<S, C>,
-    ) -> Option<CS::Clock> {
+        packet: &Packet<S, C>,
+    ) -> CS::Clock {
         let context = DeliveryContext {
             now,
             state: &self.state,
         };
-        match policy.route(&context, packet) {
-            Fate::Delay(delay) => Some(now.add(delay)),
-            Fate::Drop => None,
-        }
+        let delay = policy.route(&context, packet);
+        now.add(delay)
     }
 
     pub fn missing_branch(&self, node_id: NodeID, digest: S::Digest) -> Vec<Vec<u8>> {
@@ -965,7 +994,7 @@ where
         &mut self,
         node_id: NodeID,
         storage: NodeStorage,
-        policy: &mut DP,
+        adversary: &mut Adversary<CS, DP>,
     ) -> Result<()> {
         let n = self.state.committee_size;
         let view = ReadStorage::<TestScheme, TestCommand>::get_cur_view(&storage)?;
@@ -978,7 +1007,7 @@ where
             })),
             TestMempool::new(u64::from(u32::from(node_id)) * COMMAND_SPACE + view + 1),
             genesis_config(TestScheme { n, id: None }),
-            policy,
+            adversary,
         )
     }
 }
