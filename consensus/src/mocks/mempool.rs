@@ -56,6 +56,13 @@ impl IncrementalMempool {
             pending: VecDeque::new(),
         }
     }
+
+    pub fn next_cmd(&self) -> u64 {
+        *self
+            .next
+            .lock()
+            .expect("incremental mempool counter poisoned")
+    }
 }
 
 impl Mempool<TestCommand> for IncrementalMempool {

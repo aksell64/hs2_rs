@@ -4,7 +4,7 @@ module storage {
   type KVStorage = {
     block_by_hash: Hash -> Block,
     cert_by_view: View -> CertifiedBlock,
-    committed_branch: List[Block]
+    committed_branch: List[Hash]
   }
 
   pure def init_storage: KVStorage =
@@ -33,7 +33,7 @@ module storage {
     kv.with("cert_by_view", kv.cert_by_view.put(cert.view, cert))
 
   pure def commit_block(kv: KVStorage, block: Block): KVStorage =
-    kv.with("committed_branch", kv.committed_branch.append(block))
+    kv.with("committed_branch", kv.committed_branch.append(block.hash))
 
   pure def get_block_branch(block: Block, kv: KVStorage, depth: int): List[Block] =
     range(0, depth).foldl({ branch: [], current: Some(block) }, (acc, _) =>

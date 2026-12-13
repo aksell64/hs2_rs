@@ -1,33 +1,34 @@
-use hotstuff_consensus::mocks::scheme::{TestCommand, TestDigest, TestScheme};
-use hotstuff_consensus::types::message::Message as ProtocolMessage;
+use hotstuff_consensus::mocks::scheme::TestDigest;
 use hotstuff_consensus::protocol::leaders::{LeaderPolicy, RoundRobin};
 use hotstuff_consensus::types::View;
-use hotstuff_consensus::types::block::Block;
+use hotstuff_consensus::types::block::{Block, Command};
+use hotstuff_consensus::types::message::Message as ProtocolMessage;
+use hotstuff_crypto::sign::{Digest, Scheme};
 use hotstuff_types::node::NodeID;
 use serde::Serialize;
 use serde_json::{Value, json};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt::Debug;
 use std::fs::{self, File};
 use std::io::{self, BufWriter, Write};
 use std::path::Path;
 
-pub struct NodeSnapshot {
+pub struct NodeSnapshot<D = TestDigest> {
     pub view: View,
     pub leader: NodeID,
     pub proposed: bool,
-    pub high_qc: (View, TestDigest),
-    pub lock: (View, TestDigest),
+    pub high_qc: (View, D),
+    pub lock: (View, D),
     pub voted_view: View,
     pub exec_height: u64,
-    pub exec_hash: TestDigest,
-    pub committed: Vec<TestDigest>,
-    pub stored: Vec<TestDigest>,
+    pub exec_hash: D,
+    pub committed: Vec<D>,
+    pub stored: Vec<D>,
     pub view_timers: Vec<String>,
     pub lock_timer: Option<String>,
 }
 
-pub struct ViewerTrace {
+pub struct ViewerTrace<D: Digest = TestDigest> {
     title: String,
     setup: String,
     n: u32,
@@ -35,8 +36,8 @@ pub struct ViewerTrace {
     byzantine_behaviors: BTreeMap<u32, Vec<&'static str>>,
     mutated_behaviors: BTreeMap<u32, Vec<&'static str>>,
     crashed: BTreeSet<u32>,
-    block_ids: BTreeMap<[u8; 4], u64>,
-    digests: Vec<TestDigest>,
+    block_ids: HashMap<D, u64>,
+    digests: Vec<D>,
     blocks: BTreeMap<u64, BlockRecord>,
     certified: BTreeSet<(View, u64)>,
     qcs: Vec<QcRecord>,
@@ -153,7 +154,7 @@ struct NodeRecord {
     lock_timer: Option<String>,
 }
 
-impl ViewerTrace {
+impl<D: Digest> ViewerTrace<D> {
     pub fn new(title: &str, setup: &str, n: u32, crashed: &BTreeSet<NodeID>) -> Self {
         Self {
             title: title.to_owned(),
@@ -163,7 +164,7 @@ impl ViewerTrace {
             byzantine_behaviors: BTreeMap::new(),
             mutated_behaviors: BTreeMap::new(),
             crashed: crashed.iter().copied().map(u32::from).collect(),
-            block_ids: BTreeMap::new(),
+            block_ids: HashMap::new(),
             digests: Vec::new(),
             blocks: BTreeMap::new(),
             certified: BTreeSet::new(),
@@ -191,7 +192,7 @@ impl ViewerTrace {
         }
     }
 
-    pub fn known_blocks(&self) -> &[TestDigest] {
+    pub fn known_blocks(&self) -> &[D] {
         &self.digests
     }
 
@@ -257,9 +258,9 @@ impl ViewerTrace {
         }
     }
 
-    pub fn block(
+    pub fn block<S: Scheme<Digest = D>, C: Command>(
         &mut self,
-        block: &Block<TestScheme, TestCommand>,
+        block: &Block<S, C>,
         view: Option<View>,
         proposer: Option<NodeID>,
     ) {
@@ -281,12 +282,12 @@ impl ViewerTrace {
         self.blocks.insert(hash, record);
     }
 
-    pub fn sent(
+    pub fn sent<S: Scheme<Digest = D>, C: Command>(
         &mut self,
         id: u64,
         from: NodeID,
         to: NodeID,
-        msg: &ProtocolMessage<TestScheme, TestCommand>,
+        msg: &ProtocolMessage<S, C>,
         dropped: bool,
     ) {
         if let ProtocolMessage::ProposalMsg(proposal) = msg {
@@ -315,7 +316,7 @@ impl ViewerTrace {
         self.messages[id as usize].recv = Some(step);
     }
 
-    pub fn finish(&mut self, nodes: BTreeMap<NodeID, NodeSnapshot>) {
+    pub fn finish(&mut self, nodes: BTreeMap<NodeID, NodeSnapshot<D>>) {
         let nodes: BTreeMap<u32, NodeRecord> = nodes
             .into_iter()
             .map(|(id, node)| (id.into(), self.node_record(node)))
@@ -381,16 +382,16 @@ impl ViewerTrace {
         self.steps.len().saturating_sub(1)
     }
 
-    fn block_id(&mut self, digest: TestDigest) -> u64 {
+    fn block_id(&mut self, digest: D) -> u64 {
         let next = self.digests.len() as u64;
-        let id = *self.block_ids.entry(digest.0).or_insert(next);
+        let id = *self.block_ids.entry(digest).or_insert(next);
         if id == next {
             self.digests.push(digest);
         }
         id
     }
 
-    fn qc(&mut self, view: View, block: TestDigest) -> Qc {
+    fn qc(&mut self, view: View, block: D) -> Qc {
         let qc = Qc {
             block: self.block_id(block),
             view,
@@ -406,7 +407,7 @@ impl ViewerTrace {
         qc
     }
 
-    fn node_record(&mut self, node: NodeSnapshot) -> NodeRecord {
+    fn node_record(&mut self, node: NodeSnapshot<D>) -> NodeRecord {
         NodeRecord {
             view: node.view,
             leader: node.leader.into(),
@@ -427,7 +428,10 @@ impl ViewerTrace {
         }
     }
 
-    fn message_block(&mut self, msg: &ProtocolMessage<TestScheme, TestCommand>) -> Option<u64> {
+    fn message_block<S: Scheme<Digest = D>, C: Command>(
+        &mut self,
+        msg: &ProtocolMessage<S, C>,
+    ) -> Option<u64> {
         match msg {
             ProtocolMessage::ProposalMsg(proposal) => Some(self.block_id(proposal.block.hash)),
             ProtocolMessage::VoteMsg(vote) => Some(self.block_id(vote.block_hash())),
@@ -437,7 +441,7 @@ impl ViewerTrace {
         }
     }
 
-    fn text(&mut self, msg: &ProtocolMessage<TestScheme, TestCommand>) -> String {
+    fn text<S: Scheme<Digest = D>, C: Command>(&mut self, msg: &ProtocolMessage<S, C>) -> String {
         match msg {
             ProtocolMessage::ProposalMsg(proposal) => {
                 let block = &proposal.block;
@@ -473,7 +477,7 @@ impl ViewerTrace {
     }
 }
 
-fn kind(msg: &ProtocolMessage<TestScheme, TestCommand>) -> &'static str {
+fn kind<S: Scheme, C: Command>(msg: &ProtocolMessage<S, C>) -> &'static str {
     match msg {
         ProtocolMessage::ProposalMsg(_) => "Proposal",
         ProtocolMessage::VoteMsg(_) => "Vote",

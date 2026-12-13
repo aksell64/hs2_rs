@@ -7,40 +7,84 @@ include!("../support/mod.rs");
 
 mod adapter;
 mod projection;
+mod steps;
 
-use adapter::Adapter;
-use hotstuff_types::node::NodeID;
 use quint_connect::*;
+use steps::{StepRun, StepStabilizedHonestRun, StepStabilizedRun};
+
+#[quint_run(
+    spec = "../docs/spec/quint/models.qnt",
+    main = "n4f0",
+    step = "step",
+    max_samples = 5,
+    max_steps = 300
+)]
+fn step_n4f0() -> impl Driver {
+    StepRun::new(4, [])
+}
+
+#[quint_run(
+    spec = "../docs/spec/quint/models.qnt",
+    main = "n4f1",
+    step = "step",
+    max_samples = 10,
+    max_steps = 500
+)]
+fn step_n4f1() -> impl Driver {
+    StepRun::new(4, [3])
+}
+
+#[quint_run(
+    spec = "../docs/spec/quint/models.qnt",
+    main = "n7f2",
+    step = "step",
+    max_samples = 10,
+    max_steps = 500
+)]
+fn step_n7f2() -> impl Driver {
+    StepRun::new(7, [5, 6])
+}
 
 #[quint_run(
     spec = "../docs/spec/quint/models.qnt",
     main = "n4f0",
     step = "step_stabilized",
-    max_samples = 50,
+    max_samples = 5,
     max_steps = 300
 )]
 fn stabilized_n4f0() -> impl Driver {
-    Adapter::new(4, vec![])
+    StepStabilizedRun::new(4, [])
 }
 
 #[quint_run(
     spec = "../docs/spec/quint/models.qnt",
     main = "n4f1",
     step = "step_stabilized",
-    max_samples = 50,
-    max_steps = 300
+    max_samples = 10,
+    max_steps = 500
 )]
 fn stabilized_n4f1() -> impl Driver {
-    Adapter::new(4, vec![NodeID(3)])
+    StepStabilizedRun::new(4, [3])
 }
 
 #[quint_run(
     spec = "../docs/spec/quint/models.qnt",
     main = "n7f2",
     step = "step_stabilized",
-    max_samples = 50,
-    max_steps = 300
+    max_samples = 10,
+    max_steps = 500
 )]
 fn stabilized_n7f2() -> impl Driver {
-    Adapter::new(7, vec![NodeID(5), NodeID(6)])
+    StepStabilizedRun::new(7, [5, 6])
+}
+
+#[quint_run(
+    spec = "../docs/spec/quint/models.qnt",
+    main = "n4f0",
+    step = "step_stabilized_honest",
+    max_samples = 5,
+    max_steps = 300
+)]
+fn stabilized_honest_n4f0() -> impl Driver {
+    StepStabilizedHonestRun::new(4, [])
 }

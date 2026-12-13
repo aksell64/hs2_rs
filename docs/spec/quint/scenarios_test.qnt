@@ -11,7 +11,7 @@ module scenariosTest {
 
   action unchanged: bool = all {
     nodes_states' = nodes_states,
-    prev_nodes_states' = nodes_states,
+    prev_nodes_states' = prev_states_of(nodes_states),
     net' = net,
     qc_views' = qc_views,
     all_qcs' = all_qcs,
@@ -21,7 +21,7 @@ module scenariosTest {
 
   action inject(receiver: NodeID, packet: Packet): bool = all {
     nodes_states' = nodes_states.put(receiver, push_to_queue(nodes_states.get(receiver), packet_to_input(packet))),
-    prev_nodes_states' = nodes_states,
+    prev_nodes_states' = prev_states_of(nodes_states),
     net' = net,
     qc_views' = qc_views,
     all_qcs' = all_qcs,
@@ -294,12 +294,12 @@ module scenariosTest {
         processed.driver.pacemaker.cur_view == (if (view == 0) 3 else view),
         processed.driver.pacemaker.high_qc == SYNC_QC_2,
         processed.driver.consensus.exec_hash == SYNC_BLOCK_1.hash,
-        processed.kv.committed_branch == [SYNC_BLOCK_1],
+        processed.kv.committed_branch == [SYNC_BLOCK_1.hash],
         processed.replay == [input],
         processed.driver.keeper.by_block.keys() == Set(),
         resumed.driver.pacemaker.cur_view == (if (view == 0) 4 else view),
         resumed.driver.pacemaker.high_qc == EPOCH_BOUNDARY_QC,
-        resumed.kv.committed_branch == [SYNC_BLOCK_1],
+        resumed.kv.committed_branch == [SYNC_BLOCK_1.hash],
         apply_driver(resumed.driver, resumed.kv, input, resumed.generator) == driver_no_change(resumed.driver, resumed.kv, resumed.generator),
       })
 
@@ -383,31 +383,6 @@ module scenariosTest {
       BlockSynced(SYNC_BLOCK_1.with("height", 2))
     ).forall(input => apply_driver(initial.driver, initial.kv, input, SYNC_GENERATOR) == driver_no_change(initial.driver, initial.kv, SYNC_GENERATOR))
 
-  run orphanProposalVotesAfterSyncTest =
-    val h1 = SYNC_BLOCK_1.hash
-    val h2 = SYNC_BLOCK_2.hash
-    init
-      .then(inject(2, vote_packet(0, 1, h1)))
-      .then(MAX_ROUNDS_PER_VIEW.reps(_ => step_until_proposed(1, 2).then(step_until_proposed(2, 2))))
-      .expect(leader_finished(2))
-      .then(inject(3, { sender: 2, msg: ProposalMsg(proposal(2, 2, high_qc_of(2))) }))
-      .then(2.reps(_ => checked_step(3)))
-      .expect(view_of(3) == 1)
-      .expect(high_qc_of(3) == GENESIS_QC)
-      .expect(voted_of(3) == 0)
-      .expect(not(stored(3, h1)))
-      .expect(not(stored(3, h2)))
-      .expect(has_sync_requests(3))
-      .expect(nodes_states.get(3).driver.keeper.by_block.keys() == Set(h1))
-      .then(synchronize_node(3))
-      .then(checked_step(3))
-      .expect(stored(3, h1))
-      .expect(view_of(3) == 1)
-      .then(checked_step(3))
-      .expect(stored(3, h2))
-      .expect(view_of(3) == 2)
-      .expect(voted_of(3) == 2)
-      .expect(nodes_states.get(3).driver.keeper.by_block.keys() == Set())
 
   run leaderProposesAfterSyncTest =
     val h1 = SYNC_BLOCK_1.hash

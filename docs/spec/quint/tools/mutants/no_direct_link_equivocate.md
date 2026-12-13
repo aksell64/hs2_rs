@@ -32,9 +32,9 @@ Status: success: `safety_inv` holds, `direct_link_mattered_witness` in 0 of 300 
 +          add_net_msg(All, ProposalMsg(proposal), result)
 
 --- consensus.qnt
--if (b_prime.parent == b.hash
--                and new_block.justify.view
-+if (new_block.justify.view
+-  if (b_prime.parent == b.hash
+-  and new_block.justify.view == b_prime.justify.view + 1
++  if (new_block.justify.view == b_prime.justify.view + 1
 
 --- consensus.qnt
 -commit_up_to(locked, b, kv, generator)

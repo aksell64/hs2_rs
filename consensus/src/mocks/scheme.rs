@@ -1,7 +1,7 @@
 use crate::types::View;
 use crate::types::block::{Block, Command};
 use crate::types::certificate::{BlockQC, QuorumCertificate};
-use crate::types::crypto::{BLOCK_TAG, Hashable};
+use crate::types::crypto::{BLOCK_TAG, GENESIS_PARENT_TAG, GENESIS_TAG, Hashable};
 use crate::types::vote::Vote;
 use codec::{Decode, DecodeAll, Encode};
 use hotstuff_crypto::sign::{
@@ -93,7 +93,6 @@ pub struct IncrementalScheme {
     blocks: Arc<Mutex<BlocksRegistry>>,
 }
 
-#[derive(Default)]
 struct BlocksRegistry {
     next_hash: u64,
     blocks: HashMap<TestDigest, Block<IncrementalScheme, TestCommand>>,
@@ -104,7 +103,10 @@ impl IncrementalScheme {
         Self {
             n,
             id: None,
-            blocks: Arc::new(Mutex::new(BlocksRegistry::default())),
+            blocks: Arc::new(Mutex::new(BlocksRegistry {
+                next_hash: 1,
+                blocks: HashMap::new(),
+            })),
         }
     }
 
@@ -123,6 +125,23 @@ impl IncrementalScheme {
             .get(&hash)
             .cloned()
     }
+
+    pub fn blocks(&self) -> Vec<Block<Self, TestCommand>> {
+        self.blocks
+            .lock()
+            .expect("incremental block registry poisoned")
+            .blocks
+            .values()
+            .cloned()
+            .collect()
+    }
+
+    pub fn next_hash(&self) -> u64 {
+        self.blocks
+            .lock()
+            .expect("incremental block registry poisoned")
+            .next_hash
+    }
 }
 
 impl Scheme for IncrementalScheme {
@@ -139,6 +158,12 @@ impl Scheme for IncrementalScheme {
     }
 
     fn hash_with_tag(&self, tag: u8, bytes: &[u8]) -> TestDigest {
+        if tag == GENESIS_TAG {
+            return digest(0);
+        }
+        if tag == GENESIS_PARENT_TAG {
+            return digest(u32::MAX);
+        }
         if tag != BLOCK_TAG {
             return TestScheme {
                 n: self.n,
@@ -162,8 +187,9 @@ impl Scheme for IncrementalScheme {
         }) {
             return block.hash;
         }
-        let hash =
-            digest(u32::try_from(registry.next_hash).expect("incremental hash space exhausted"));
+        let next_hash = u32::try_from(registry.next_hash).expect("incremental hash space exhausted");
+        assert_ne!(next_hash, u32::MAX, "incremental hash space exhausted");
+        let hash = digest(next_hash);
         registry.blocks.insert(
             hash,
             Block {
@@ -213,7 +239,7 @@ impl Scheme for IncrementalScheme {
     }
 }
 
-#[derive(Clone, PartialEq, Debug, Encode, Decode)]
+#[derive(Clone, Default, PartialEq, Debug, Encode, Decode)]
 pub struct TestCommand(pub u64);
 
 impl Command for TestCommand {}

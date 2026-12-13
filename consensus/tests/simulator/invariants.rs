@@ -1,14 +1,17 @@
-use crate::dsl::VirtualClock;
-use crate::simulator::Context;
 use anyhow::{Context as _, Result, ensure};
-use hotstuff_consensus::mocks::scheme::{TestCommand, TestDigest, TestScheme};
+use crate::simulator::Context;
 use hotstuff_consensus::storage::ReadStorage;
 use hotstuff_consensus::types::View;
+use hotstuff_consensus::types::block::Command;
+use hotstuff_consensus::types::clock::ClockSource;
+use hotstuff_consensus::types::mempool::Mempool;
+use hotstuff_crypto::sign::Scheme;
 use hotstuff_types::node::NodeID;
 use std::collections::BTreeMap;
 
-pub fn safety() -> impl FnMut(&Context<'_, VirtualClock>) -> Result<()> {
-    let mut canonical: BTreeMap<u64, TestDigest> = BTreeMap::new();
+pub fn safety<CS: ClockSource, S: Scheme, C: Command, M: Mempool<C>>()
+-> impl FnMut(&Context<'_, CS, S, C, M>) -> Result<()> {
+    let mut canonical: BTreeMap<u64, S::Digest> = BTreeMap::new();
     let mut checked: BTreeMap<NodeID, usize> = BTreeMap::new();
     move |ctx| {
         for (id, log) in ctx.honest_commit_logs() {
@@ -39,17 +42,17 @@ pub fn safety() -> impl FnMut(&Context<'_, VirtualClock>) -> Result<()> {
 
 /// Check a completed proposal attempt: all honest replicas processed it without changing
 /// their last vote or lock. Call at the checkpoint, before advancing to subsequent views.
-pub fn proposal_rejected(
+pub fn proposal_rejected<CS: ClockSource, S: Scheme, C: Command, M: Mempool<C>>(
     view: View,
-    proposal: TestDigest,
+    proposal: S::Digest,
     voted_view: View,
-    locked: (View, TestDigest),
-) -> impl FnMut(&Context<'_, VirtualClock>) -> Result<()> {
+    locked: (View, S::Digest),
+) -> impl FnMut(&Context<'_, CS, S, C, M>) -> Result<()> {
     move |ctx| {
         let state = ctx.state;
         for id in ctx.honest_nodes() {
             let replica = state.replica(id).context("honest node is not running")?;
-            let storage: &dyn ReadStorage<TestScheme, TestCommand> = replica.storage();
+            let storage: &dyn ReadStorage<S, C> = replica.storage();
             ensure!(
                 storage.get_cur_view()? == view,
                 "{id:?} is not in proposal view {view}"
@@ -74,7 +77,8 @@ pub fn proposal_rejected(
     }
 }
 
-pub fn no_view_timeouts() -> impl FnMut(&Context<'_, VirtualClock>) -> Result<()> {
+pub fn no_view_timeouts<CS: ClockSource, S: Scheme, C: Command, M: Mempool<C>>()
+-> impl FnMut(&Context<'_, CS, S, C, M>) -> Result<()> {
     |ctx| {
         let state = ctx.state;
         ensure!(
@@ -86,7 +90,9 @@ pub fn no_view_timeouts() -> impl FnMut(&Context<'_, VirtualClock>) -> Result<()
     }
 }
 
-pub fn no_k_view_timeouts(k: u64) -> impl FnMut(&Context<'_, VirtualClock>) -> Result<()> {
+pub fn no_k_view_timeouts<CS: ClockSource, S: Scheme, C: Command, M: Mempool<C>>(
+    k: u64,
+) -> impl FnMut(&Context<'_, CS, S, C, M>) -> Result<()> {
     move |ctx| {
         let state = ctx.state;
         ensure!(

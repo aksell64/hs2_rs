@@ -35,8 +35,8 @@ module main {
 
   var nodes_states: NodeID -> NodeState
 
-  // States of the same nodes before the last model step.
-  var prev_nodes_states: NodeID -> NodeState
+  // Fields of each node before the last model step, used by monotonicity checks.
+  var prev_nodes_states: NodeID -> StateSnapshot
   var net: Network
   var blocksyncs: NodeID -> BlockSync
   var block_generator: BlockGenerator
@@ -64,7 +64,7 @@ module main {
 
   action init = all {
     nodes_states' = RUNNING.mapBy(id => init_node(id)),
-    prev_nodes_states' = RUNNING.mapBy(id => init_node(id)),
+    prev_nodes_states' = RUNNING.mapBy(id => prev_state_of(init_node(id))),
     net' = { inbox: RUNNING.mapBy(_ => []) },
     qc_views' = record_qc(Map(), GENESIS_QC),
     all_qcs' = Set(GENESIS_QC),
@@ -89,7 +89,7 @@ module main {
     val result = apply_state(queued, received.net, block_generator)
     all {
       nodes_states' = nodes_states.put(id, result.state),
-      prev_nodes_states' = nodes_states,
+      prev_nodes_states' = prev_states_of(nodes_states),
       net' = result.net,
       qc_views' = record_qcs_of(qc_views, result.state),
       all_qcs' = all_qcs.union(qcs_of(result.state)),
@@ -105,7 +105,7 @@ module main {
       // Skip this step if there is no work to do.
       res.blocksync != blocksyncs.get(id),
       nodes_states' = nodes_states.put(id, node.with("queue", node.queue.concat(res.inputs))),
-      prev_nodes_states' = nodes_states,
+      prev_nodes_states' = prev_states_of(nodes_states),
       net' = net,
       qc_views' = qc_views,
       all_qcs' = all_qcs,
@@ -186,7 +186,7 @@ module main {
     }
     all {
       nodes_states' = nodes_states.put(id, push_to_queue(nodes_states.get(id), packet_to_input(packet))),
-      prev_nodes_states' = nodes_states,
+      prev_nodes_states' = prev_states_of(nodes_states),
       net' = net,
       qc_views' = qc_views,
       all_qcs' = all_qcs,
@@ -282,7 +282,7 @@ module main {
 
   action enqueue_input(id: NodeID, node: NodeState, input: DriverInput): bool = all {
     nodes_states' = nodes_states.put(id, push_to_queue(node, input)),
-    prev_nodes_states' = nodes_states,
+    prev_nodes_states' = prev_states_of(nodes_states),
     net' = net,
     qc_views' = qc_views,
     all_qcs' = all_qcs,

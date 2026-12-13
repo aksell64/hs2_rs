@@ -1,21 +1,31 @@
+use anyhow::{Result, ensure};
 use crate::byzantine::ByzantineProxy;
 use crate::dsl::{NodeSelector, VirtualClock};
 use crate::rng::Randomness;
 use crate::simulator::{Duration, GlobalState};
-use anyhow::{Result, ensure};
-use hotstuff_consensus::mocks::scheme::{TestCommand, TestDigest, TestScheme};
-use hotstuff_consensus::types::message::Message as ProtocolMessage;
+use hotstuff_consensus::mocks::mempool::TestMempool;
+use hotstuff_consensus::mocks::scheme::{TestCommand, TestScheme};
 use hotstuff_consensus::types::View;
+use hotstuff_consensus::types::block::Command;
 use hotstuff_consensus::types::clock::ClockSource;
+use hotstuff_consensus::types::mempool::Mempool;
+use hotstuff_consensus::types::message::Message as ProtocolMessage;
+use hotstuff_crypto::sign::Scheme;
 use hotstuff_types::node::NodeID;
 use std::collections::{BTreeMap, BTreeSet};
 
-pub struct Adversary<CS: ClockSource, D: DeliveryPolicy<CS>> {
+pub struct Adversary<
+    CS: ClockSource,
+    D: DeliveryPolicy<CS, S, C, M>,
+    S: Scheme = TestScheme,
+    C: Command = TestCommand,
+    M: Mempool<C> = TestMempool,
+> {
     pub delivery: D,
     pub byzantine_nodes: BTreeSet<NodeID>,
-    pub byzantine: BTreeMap<NodeID, Vec<ByzantineProxy<'static, CS>>>,
-    pub mutations: BTreeMap<NodeID, Vec<ByzantineProxy<'static, CS>>>,
-    factories: Vec<BehaviorFactory<CS>>,
+    pub byzantine: BTreeMap<NodeID, Vec<ByzantineProxy<'static, CS, S, C, M>>>,
+    pub mutations: BTreeMap<NodeID, Vec<ByzantineProxy<'static, CS, S, C, M>>>,
+    factories: Vec<BehaviorFactory<CS, S, C, M>>,
 }
 
 enum BehaviorKind {
@@ -23,13 +33,18 @@ enum BehaviorKind {
     Mutated,
 }
 
-struct BehaviorFactory<CS: ClockSource> {
+struct BehaviorFactory<
+    CS: ClockSource,
+    S: Scheme = TestScheme,
+    C: Command = TestCommand,
+    M: Mempool<C> = TestMempool,
+> {
     kind: BehaviorKind,
     selector: NodeSelector,
-    constructor: Box<dyn FnMut() -> ByzantineProxy<'static, CS>>,
+    constructor: Box<dyn FnMut() -> ByzantineProxy<'static, CS, S, C, M>>,
 }
 
-impl<CS: ClockSource> Adversary<CS, StableDelay> {
+impl<CS: ClockSource, S: Scheme, C: Command, M: Mempool<C>> Adversary<CS, StableDelay, S, C, M> {
     /// Declares faulty nodes even when they have no active Byzantine behavior.
     pub fn new(ids: impl IntoIterator<Item = u32>) -> Self {
         Self {
@@ -42,8 +57,13 @@ impl<CS: ClockSource> Adversary<CS, StableDelay> {
     }
 }
 
-impl<CS: ClockSource, D: DeliveryPolicy<CS>> Adversary<CS, D> {
-    pub fn delivery<P: DeliveryPolicy<CS>>(self, delivery: P) -> Adversary<CS, P> {
+impl<CS: ClockSource, S: Scheme, C: Command, M: Mempool<C>, D: DeliveryPolicy<CS, S, C, M>>
+    Adversary<CS, D, S, C, M>
+{
+    pub fn delivery<P: DeliveryPolicy<CS, S, C, M>>(
+        self,
+        delivery: P,
+    ) -> Adversary<CS, P, S, C, M> {
         Adversary {
             delivery,
             byzantine_nodes: self.byzantine_nodes,
@@ -57,7 +77,7 @@ impl<CS: ClockSource, D: DeliveryPolicy<CS>> Adversary<CS, D> {
     pub fn byzantine_node(
         mut self,
         selector: NodeSelector,
-        constructor: impl FnMut() -> ByzantineProxy<'static, CS> + 'static,
+        constructor: impl FnMut() -> ByzantineProxy<'static, CS, S, C, M> + 'static,
     ) -> Self {
         self.factories.push(BehaviorFactory {
             kind: BehaviorKind::Byzantine,
@@ -72,7 +92,7 @@ impl<CS: ClockSource, D: DeliveryPolicy<CS>> Adversary<CS, D> {
     pub fn mutate_node(
         mut self,
         selector: NodeSelector,
-        constructor: impl FnMut() -> ByzantineProxy<'static, CS> + 'static,
+        constructor: impl FnMut() -> ByzantineProxy<'static, CS, S, C, M> + 'static,
     ) -> Self {
         self.factories.push(BehaviorFactory {
             kind: BehaviorKind::Mutated,
@@ -122,21 +142,22 @@ impl<CS: ClockSource, D: DeliveryPolicy<CS>> Adversary<CS, D> {
     }
 }
 
-pub type Ctx<'a> = DeliveryContext<'a, VirtualClock>;
+pub type Ctx<'a, S = TestScheme, C = TestCommand, M = TestMempool> =
+    DeliveryContext<'a, VirtualClock, S, C, M>;
 
-pub enum Payload<'a> {
+pub enum Payload<'a, S: Scheme = TestScheme, C: Command = TestCommand> {
     Message {
         from: NodeID,
-        msg: &'a ProtocolMessage<TestScheme, TestCommand>,
+        msg: &'a ProtocolMessage<S, C>,
     },
     Sync {
-        digest: &'a TestDigest,
+        digest: &'a S::Digest,
     },
 }
 
-pub struct Packet<'a> {
+pub struct Packet<'a, S: Scheme = TestScheme, C: Command = TestCommand> {
     pub to: NodeID,
-    pub payload: Payload<'a>,
+    pub payload: Payload<'a, S, C>,
 }
 
 pub enum Fate<D> {
@@ -144,21 +165,44 @@ pub enum Fate<D> {
     Drop,
 }
 
-pub struct DeliveryContext<'a, CS: ClockSource> {
+pub struct DeliveryContext<
+    'a,
+    CS: ClockSource,
+    S: Scheme = TestScheme,
+    C: Command = TestCommand,
+    M: Mempool<C> = TestMempool,
+> {
     pub now: CS::Clock,
-    pub state: &'a GlobalState<CS>,
+    pub state: &'a GlobalState<CS, S, C, M>,
 }
 
-pub trait DeliveryPolicy<CS: ClockSource> {
-    fn route(&mut self, context: &DeliveryContext<CS>, packet: &Packet) -> Fate<Duration<CS>>;
+pub trait DeliveryPolicy<
+    CS: ClockSource,
+    S: Scheme = TestScheme,
+    C: Command = TestCommand,
+    M: Mempool<C> = TestMempool,
+>
+{
+    fn route(
+        &mut self,
+        context: &DeliveryContext<CS, S, C, M>,
+        packet: &Packet<S, C>,
+    ) -> Fate<Duration<CS>>;
 }
 
-impl<CS, F> DeliveryPolicy<CS> for F
+impl<CS, S, C, M, F> DeliveryPolicy<CS, S, C, M> for F
 where
     CS: ClockSource,
-    F: FnMut(&DeliveryContext<CS>, &Packet) -> Fate<Duration<CS>>,
+    S: Scheme,
+    C: Command,
+    M: Mempool<C>,
+    F: FnMut(&DeliveryContext<CS, S, C, M>, &Packet<S, C>) -> Fate<Duration<CS>>,
 {
-    fn route(&mut self, context: &DeliveryContext<CS>, packet: &Packet) -> Fate<Duration<CS>> {
+    fn route(
+        &mut self,
+        context: &DeliveryContext<CS, S, C, M>,
+        packet: &Packet<S, C>,
+    ) -> Fate<Duration<CS>> {
         self(context, packet)
     }
 }
@@ -167,16 +211,24 @@ pub struct FixedDelay<D> {
     pub delay: D,
 }
 
-impl<CS: ClockSource> DeliveryPolicy<CS> for FixedDelay<Duration<CS>> {
-    fn route(&mut self, _: &DeliveryContext<CS>, _: &Packet) -> Fate<Duration<CS>> {
+impl<CS: ClockSource, S: Scheme, C: Command, M: Mempool<C>> DeliveryPolicy<CS, S, C, M>
+    for FixedDelay<Duration<CS>>
+{
+    fn route(&mut self, _: &DeliveryContext<CS, S, C, M>, _: &Packet<S, C>) -> Fate<Duration<CS>> {
         Fate::Delay(self.delay)
     }
 }
 
 pub struct StableDelay;
 
-impl<CS: ClockSource> DeliveryPolicy<CS> for StableDelay {
-    fn route(&mut self, context: &DeliveryContext<CS>, _: &Packet) -> Fate<Duration<CS>> {
+impl<CS: ClockSource, S: Scheme, C: Command, M: Mempool<C>> DeliveryPolicy<CS, S, C, M>
+    for StableDelay
+{
+    fn route(
+        &mut self,
+        context: &DeliveryContext<CS, S, C, M>,
+        _: &Packet<S, C>,
+    ) -> Fate<Duration<CS>> {
         Fate::Delay(context.state.stable_net_delay())
     }
 }
@@ -192,7 +244,7 @@ pub enum Kind {
     Sync,
 }
 
-impl Packet<'_> {
+impl<S: Scheme, C: Command> Packet<'_, S, C> {
     pub fn from(&self) -> Option<NodeID> {
         match self.payload {
             Payload::Message { from, .. } => Some(from),
@@ -243,8 +295,8 @@ pub fn uniform(lo: u64, hi: u64, rng: Randomness) -> Uniform {
     Uniform { lo, hi, rng }
 }
 
-impl DeliveryPolicy<VirtualClock> for Uniform {
-    fn route(&mut self, _: &Ctx, _: &Packet) -> Fate<u64> {
+impl<S: Scheme, C: Command, M: Mempool<C>> DeliveryPolicy<VirtualClock, S, C, M> for Uniform {
+    fn route(&mut self, _: &Ctx<S, C, M>, _: &Packet<S, C>) -> Fate<u64> {
         Fate::Delay(self.rng.range(self.lo, self.hi))
     }
 }
@@ -259,8 +311,10 @@ pub fn until_gst<P>(gst: u64, delta: u64, before: P) -> UntilGst<P> {
     UntilGst { gst, delta, before }
 }
 
-impl<P: DeliveryPolicy<VirtualClock>> DeliveryPolicy<VirtualClock> for UntilGst<P> {
-    fn route(&mut self, context: &Ctx, packet: &Packet) -> Fate<u64> {
+impl<S: Scheme, C: Command, M: Mempool<C>, P: DeliveryPolicy<VirtualClock, S, C, M>>
+    DeliveryPolicy<VirtualClock, S, C, M> for UntilGst<P>
+{
+    fn route(&mut self, context: &Ctx<S, C, M>, packet: &Packet<S, C>) -> Fate<u64> {
         if context.now >= self.gst {
             return Fate::Delay(self.delta);
         }
@@ -299,8 +353,8 @@ impl Partition {
     }
 }
 
-impl DeliveryPolicy<VirtualClock> for Partition {
-    fn route(&mut self, context: &Ctx, packet: &Packet) -> Fate<u64> {
+impl<S: Scheme, C: Command, M: Mempool<C>> DeliveryPolicy<VirtualClock, S, C, M> for Partition {
+    fn route(&mut self, context: &Ctx<S, C, M>, packet: &Packet<S, C>) -> Fate<u64> {
         let split = packet
             .from()
             .is_some_and(|from| self.group_of(from) != self.group_of(packet.to));
@@ -318,9 +372,13 @@ pub struct When<F, A, B> {
     otherwise: B,
 }
 
-pub fn when<F, A, B>(pred: F, then: A, otherwise: B) -> When<F, A, B>
+pub fn when<S: Scheme, C: Command, M: Mempool<C>, F, A, B>(
+    pred: F,
+    then: A,
+    otherwise: B,
+) -> When<F, A, B>
 where
-    F: FnMut(&Ctx, &Packet) -> bool,
+    F: FnMut(&Ctx<S, C, M>, &Packet<S, C>) -> bool,
 {
     When {
         pred,
@@ -329,13 +387,14 @@ where
     }
 }
 
-impl<F, A, B> DeliveryPolicy<VirtualClock> for When<F, A, B>
+impl<S: Scheme, C: Command, M: Mempool<C>, F, A, B> DeliveryPolicy<VirtualClock, S, C, M>
+    for When<F, A, B>
 where
-    F: FnMut(&Ctx, &Packet) -> bool,
-    A: DeliveryPolicy<VirtualClock>,
-    B: DeliveryPolicy<VirtualClock>,
+    F: FnMut(&Ctx<S, C, M>, &Packet<S, C>) -> bool,
+    A: DeliveryPolicy<VirtualClock, S, C, M>,
+    B: DeliveryPolicy<VirtualClock, S, C, M>,
 {
-    fn route(&mut self, context: &Ctx, packet: &Packet) -> Fate<u64> {
+    fn route(&mut self, context: &Ctx<S, C, M>, packet: &Packet<S, C>) -> Fate<u64> {
         if (self.pred)(context, packet) {
             self.then.route(context, packet)
         } else {
@@ -358,8 +417,10 @@ pub fn lossy<P>(percent: u64, rng: Randomness, inner: P) -> Lossy<P> {
     }
 }
 
-impl<P: DeliveryPolicy<VirtualClock>> DeliveryPolicy<VirtualClock> for Lossy<P> {
-    fn route(&mut self, context: &Ctx, packet: &Packet) -> Fate<u64> {
+impl<S: Scheme, C: Command, M: Mempool<C>, P: DeliveryPolicy<VirtualClock, S, C, M>>
+    DeliveryPolicy<VirtualClock, S, C, M> for Lossy<P>
+{
+    fn route(&mut self, context: &Ctx<S, C, M>, packet: &Packet<S, C>) -> Fate<u64> {
         if self.rng.chance(self.percent) {
             Fate::Drop
         } else {
