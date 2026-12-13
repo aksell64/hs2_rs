@@ -6,17 +6,34 @@ module invariants {
   import pacemaker.* from "./pacemaker"
   import state_machine.* from "./sm"
 
-  pure def monotony_of_lock(cur_state: NodeState, prev_state: NodeState): bool =
-    cur_state.driver.consensus.qc_lock.view >= prev_state.driver.consensus.qc_lock.view
+  type StateSnapshot = {
+    locked_view: View,
+    voted_view: View,
+    high_qc_view: View,
+    exec_height: Height,
+  }
 
-  pure def monotony_of_voted_view(cur_state: NodeState, prev_state: NodeState): bool =
-    cur_state.driver.consensus.voted_view >= prev_state.driver.consensus.voted_view
+  pure def prev_state_of(state: NodeState): StateSnapshot = {
+    locked_view: state.driver.consensus.qc_lock.view,
+    voted_view: state.driver.consensus.voted_view,
+    high_qc_view: state.driver.pacemaker.get_high_qc().view,
+    exec_height: state.driver.consensus.exec_height,
+  }
 
-  pure def monotony_of_high_qc(cur_state: NodeState, prev_state: NodeState): bool =
-    cur_state.driver.pacemaker.get_high_qc().view >= prev_state.driver.pacemaker.get_high_qc().view
+  pure def prev_states_of(states: NodeID -> NodeState): NodeID -> StateSnapshot =
+    states.keys().mapBy(id => prev_state_of(states.get(id)))
 
-  pure def monotony_of_executed_blocks(cur_state: NodeState, prev_state: NodeState): bool =
-    cur_state.driver.consensus.exec_height >= prev_state.driver.consensus.exec_height
+  pure def monotony_of_lock(cur_state: NodeState, prev_state: StateSnapshot): bool =
+    cur_state.driver.consensus.qc_lock.view >= prev_state.locked_view
+
+  pure def monotony_of_voted_view(cur_state: NodeState, prev_state: StateSnapshot): bool =
+    cur_state.driver.consensus.voted_view >= prev_state.voted_view
+
+  pure def monotony_of_high_qc(cur_state: NodeState, prev_state: StateSnapshot): bool =
+    cur_state.driver.pacemaker.get_high_qc().view >= prev_state.high_qc_view
+
+  pure def monotony_of_executed_blocks(cur_state: NodeState, prev_state: StateSnapshot): bool =
+    cur_state.driver.consensus.exec_height >= prev_state.exec_height
 
   pure def block_dependencies_ready(state: NodeState): bool =
     val blocks = state.kv.block_by_hash
@@ -79,7 +96,7 @@ module invariants {
     qcs.keys().forall(v => qcs.get(v).forall(b =>
       blocks.keys().contains(b) and is_ancestor(blocks, blocks.get(b).justify.block, b)))
 
-  pure def is_prefix(a: List[Block], b: List[Block]): bool =
+  pure def is_prefix(a: List[Hash], b: List[Hash]): bool =
     a.length() <= b.length() and a.indices().forall(i => a[i] == b[i])
 
   pure def agreement(nodes: NodeID -> NodeState): bool =

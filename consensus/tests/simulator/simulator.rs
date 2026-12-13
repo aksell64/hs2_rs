@@ -25,7 +25,10 @@ use hotstuff_consensus::storage::kv_storage::KVStorage;
 use hotstuff_consensus::timer::queue::TimerQueue;
 use hotstuff_consensus::timer::service::{TimerCommand, TimerEvent};
 use hotstuff_consensus::types::View;
-use hotstuff_consensus::types::block::Block;
+use hotstuff_consensus::types::block::{Block, Command};
+use hotstuff_consensus::types::mempool::Mempool;
+use hotstuff_consensus::types::genesis::GenesisConfig;
+use hotstuff_crypto::sign::Scheme;
 use hotstuff_consensus::types::clock::{Clock, ClockSource};
 use hotstuff_consensus::types::crypto::Notary;
 use hotstuff_types::node::NodeID;
@@ -35,19 +38,13 @@ use std::sync::Arc;
 
 pub type NodeStorage = KVStorage<MemoryKV<Vec<u8>, Vec<u8>>>;
 
-pub type Replica<CS> = NodeState<
-    TestScheme,
-    TestCommand,
-    NodeStorage,
-    TestMempool,
-    FixedPolicy<<CS as ClockSource>::Clock>,
-    CS,
-    RoundRobin,
->;
+pub type Replica<CS, S = TestScheme, C = TestCommand, M = TestMempool> =
+    NodeState<S, C, NodeStorage, M, FixedPolicy<<CS as ClockSource>::Clock>, CS, RoundRobin>;
 
-pub type NodeEffects<CS> = Effects<TestScheme, TestCommand, <CS as ClockSource>::Clock>;
+pub type NodeEffects<CS, S = TestScheme, C = TestCommand> =
+    Effects<S, C, <CS as ClockSource>::Clock>;
 
-pub fn no_effects<CL: Clock>() -> Effects<TestScheme, TestCommand, CL> {
+pub fn no_effects<S: Scheme, C: Command, CL: Clock>() -> Effects<S, C, CL> {
     Effects {
         net: Vec::new(),
         timers: Vec::new(),
@@ -56,10 +53,7 @@ pub fn no_effects<CL: Clock>() -> Effects<TestScheme, TestCommand, CL> {
     }
 }
 
-fn merge<CL: Clock>(
-    into: &mut Effects<TestScheme, TestCommand, CL>,
-    other: Effects<TestScheme, TestCommand, CL>,
-) {
+fn merge<S: Scheme, C: Command, CL: Clock>(into: &mut Effects<S, C, CL>, other: Effects<S, C, CL>) {
     into.net.extend(other.net);
     into.timers.extend(other.timers);
     into.sync.extend(other.sync);
@@ -123,30 +117,41 @@ pub trait ManualClock: ClockSource + Clone {
     fn set(&self, now: Self::Clock);
 }
 
-pub struct Commit<CL> {
+pub struct Commit<CL, D = TestDigest> {
     pub at: CL,
     pub height: u64,
-    pub hash: TestDigest,
+    pub hash: D,
 }
 
-pub struct GlobalState<CS: ClockSource> {
-    nodes: BTreeMap<NodeID, Replica<CS>>,
+pub struct GlobalState<
+    CS: ClockSource,
+    S: Scheme = TestScheme,
+    C: Command = TestCommand,
+    M: Mempool<C> = TestMempool,
+> {
+    nodes: BTreeMap<NodeID, Replica<CS, S, C, M>>,
     timeline: Timeline<CS>,
     timers: BTreeMap<NodeID, TimerQueue<CS::Clock>>,
     committee_size: u32,
-    unstarted: BTreeMap<NodeID, Replica<CS>>,
+    unstarted: BTreeMap<NodeID, Replica<CS, S, C, M>>,
     stable_net_delay: <<CS as ClockSource>::Clock as Clock>::Duration,
-    commits: BTreeMap<NodeID, Vec<Commit<CS::Clock>>>,
+    commits: BTreeMap<NodeID, Vec<Commit<CS::Clock, S::Digest>>>,
     view_timeouts: u64,
 }
 
-pub struct Context<'a, CS: ClockSource> {
-    pub state: &'a GlobalState<CS>,
+pub struct Context<
+    'a,
+    CS: ClockSource,
+    S: Scheme = TestScheme,
+    C: Command = TestCommand,
+    M: Mempool<C> = TestMempool,
+> {
+    pub state: &'a GlobalState<CS, S, C, M>,
     pub randomness: Randomness,
     pub byzantine: &'a BTreeSet<NodeID>,
 }
 
-impl<CS: ClockSource> Context<'_, CS> {
+impl<CS: ClockSource, S: Scheme, C: Command, M: Mempool<C>> Context<'_, CS, S, C, M> {
     pub fn honest_nodes(&self) -> impl Iterator<Item = NodeID> + '_ {
         self.state.running().filter(|id| !self.is_byzantine(*id))
     }
@@ -167,7 +172,9 @@ impl<CS: ClockSource> Context<'_, CS> {
         self.byzantine.iter().copied()
     }
 
-    pub fn honest_commit_logs(&self) -> impl Iterator<Item = (NodeID, &[Commit<CS::Clock>])> {
+    pub fn honest_commit_logs(
+        &self,
+    ) -> impl Iterator<Item = (NodeID, &[Commit<CS::Clock, S::Digest>])> {
         self.state
             .commits
             .iter()
@@ -181,13 +188,13 @@ impl<CS: ClockSource> Context<'_, CS> {
             .iter()
             .filter(|(id, _)| !self.is_byzantine(**id))
             .map(|(id, node)| {
-                let view = ReadStorage::<TestScheme, TestCommand>::get_cur_view(node.storage());
+                let view = ReadStorage::<S, C>::get_cur_view(node.storage());
                 (*id, view.unwrap())
             })
     }
 }
 
-impl<CS: ClockSource> GlobalState<CS> {
+impl<CS: ClockSource, S: Scheme, C: Command, M: Mempool<C>> GlobalState<CS, S, C, M> {
     pub fn committee_size(&self) -> u32 {
         self.committee_size
     }
@@ -204,7 +211,7 @@ impl<CS: ClockSource> GlobalState<CS> {
         self.nodes.keys().copied()
     }
 
-    pub fn replica(&self, node_id: NodeID) -> Option<&Replica<CS>> {
+    pub fn replica(&self, node_id: NodeID) -> Option<&Replica<CS, S, C, M>> {
         self.nodes.get(&node_id)
     }
 
@@ -240,18 +247,18 @@ impl<CS: ClockSource> GlobalState<CS> {
     }
 }
 
-impl<CS: ClockSource> GlobalState<CS>
+impl<CS: ClockSource, S: Scheme, C: Command, M: Mempool<C>> GlobalState<CS, S, C, M>
 where
     CS::Clock: Debug,
 {
-    fn stores_block(&self, id: NodeID, hash: &TestDigest) -> bool {
+    fn stores_block(&self, id: NodeID, hash: &S::Digest) -> bool {
         self.nodes.get(&id).is_some_and(|replica| {
-            let storage: &dyn ReadStorage<TestScheme, TestCommand> = replica.storage();
+            let storage: &dyn ReadStorage<S, C> = replica.storage();
             storage.get_block_by_hash(hash).expect("in-memory storage read failed").is_some()
         })
     }
 
-    fn node_snapshots(&self, known: &[TestDigest]) -> BTreeMap<NodeID, NodeSnapshot> {
+    fn node_snapshots(&self, known: &[S::Digest]) -> BTreeMap<NodeID, NodeSnapshot<S::Digest>> {
         self.nodes
             .iter()
             .chain(&self.unstarted)
@@ -262,10 +269,10 @@ where
     fn node_snapshot(
         &self,
         id: NodeID,
-        replica: &Replica<CS>,
-        known: &[TestDigest],
-    ) -> NodeSnapshot {
-        let storage: &dyn ReadStorage<TestScheme, TestCommand> = replica.storage();
+        replica: &Replica<CS, S, C, M>,
+        known: &[S::Digest],
+    ) -> NodeSnapshot<S::Digest> {
+        let storage: &dyn ReadStorage<S, C> = replica.storage();
         let view = storage.get_cur_view().expect("in-memory storage read failed");
         let high_qc = storage.get_high_qc().expect("in-memory storage read failed");
         let lock = storage.get_locked_qc().expect("in-memory storage read failed");
@@ -303,27 +310,32 @@ where
 
 pub type Duration<CS> = <<CS as ClockSource>::Clock as Clock>::Duration;
 
-pub struct Simulator<CS: ClockSource> {
-    state: GlobalState<CS>,
+pub struct Simulator<
+    CS: ClockSource,
+    S: Scheme = TestScheme,
+    C: Command = TestCommand,
+    M: Mempool<C> = TestMempool,
+> {
+    state: GlobalState<CS, S, C, M>,
     timeouts: FixedPolicy<CS::Clock>,
-    trace: Option<Trace>,
+    trace: Option<Trace<S::Digest>>,
     pub rng: Randomness,
     next_message_id: u64,
 }
 
-impl<CS: ManualClock> Simulator<CS>
+impl<CS: ManualClock, S: Scheme, C: Command, M: Mempool<C>> Simulator<CS, S, C, M>
 where
     CS::Clock: Debug,
 {
     pub fn new(
         clock: CS,
         committee_size: u32,
-        nodes: BTreeMap<NodeID, Replica<CS>>,
+        nodes: BTreeMap<NodeID, Replica<CS, S, C, M>>,
         starts: BTreeMap<NodeID, CS::Clock>,
         stable_net_delay: Duration<CS>,
         timeouts: FixedPolicy<CS::Clock>,
         rng: Randomness,
-        trace: Option<Trace>,
+        trace: Option<Trace<S::Digest>>,
     ) -> Self {
         let mut timeline = Timeline::new(clock);
         for node_id in nodes.keys().copied() {
@@ -350,7 +362,7 @@ where
         simulator
     }
 
-    pub fn context<'a>(&'a self, byzantine: &'a BTreeSet<NodeID>) -> Context<'a, CS> {
+    pub fn context<'a>(&'a self, byzantine: &'a BTreeSet<NodeID>) -> Context<'a, CS, S, C, M> {
         Context {
             state: &self.state,
             randomness: self.rng.clone(),
@@ -358,7 +370,10 @@ where
         }
     }
 
-    pub fn trace_behaviors<DP: DeliveryPolicy<CS>>(&mut self, adversary: &Adversary<CS, DP>) {
+    pub fn trace_behaviors<DP: DeliveryPolicy<CS, S, C, M>>(
+        &mut self,
+        adversary: &Adversary<CS, DP, S, C, M>,
+    ) {
         if let Some(trace) = &mut self.trace {
             let byzantine = &adversary.byzantine_nodes;
             let behaviors = byzantine
@@ -403,7 +418,7 @@ where
             .viewer
             .begin(now, None, "init", "initial state".to_owned());
         let genesis = self.state.unstarted.values().next().and_then(|replica| {
-            let storage: &dyn ReadStorage<TestScheme, TestCommand> = replica.storage();
+            let storage: &dyn ReadStorage<S, C> = replica.storage();
             let hash = storage.get_exec_hash().expect("in-memory storage read failed");
             storage.get_block_by_hash(&hash).expect("in-memory storage read failed")
         });
@@ -420,11 +435,11 @@ where
         }
     }
 
-    pub fn state(&self) -> &GlobalState<CS> {
+    pub fn state(&self) -> &GlobalState<CS, S, C, M> {
         &self.state
     }
 
-    pub fn replica_mut(&mut self, node_id: NodeID) -> Option<&mut Replica<CS>> {
+    pub fn replica_mut(&mut self, node_id: NodeID) -> Option<&mut Replica<CS, S, C, M>> {
         self.state.nodes.get_mut(&node_id)
     }
 
@@ -455,10 +470,13 @@ where
         Ok(storage)
     }
 
-    pub fn recover_node<DP: DeliveryPolicy<CS>>(
+    pub fn recover_node_with<DP: DeliveryPolicy<CS, S, C, M>>(
         &mut self,
         node_id: NodeID,
         storage: NodeStorage,
+        notary: Notary<S>,
+        mempool: M,
+        genesis: GenesisConfig<S, C>,
         policy: &mut DP,
     ) -> Result<()> {
         let n = self.state.committee_size;
@@ -471,13 +489,8 @@ where
                 && !self.state.unstarted.contains_key(&node_id),
             "{node_id:?} is already present in the simulator"
         );
-        let view = ReadStorage::<TestScheme, TestCommand>::get_cur_view(&storage)?;
-        let mempool = TestMempool::new(u64::from(u32::from(node_id)) * COMMAND_SPACE + view + 1);
         let (replica, effects) = NodeState::new(
-            Notary::new(Arc::new(TestScheme {
-                n,
-                id: Some(node_id),
-            })),
+            notary,
             storage,
             mempool,
             node_id,
@@ -487,7 +500,7 @@ where
                 lock_timeout: self.timeouts.lock_timeout,
             },
             RoundRobin::new(n),
-            genesis_config(n, "sim"),
+            genesis,
         )?;
         self.state.nodes.insert(node_id, replica);
         self.state.timers.insert(node_id, TimerQueue::new());
@@ -511,13 +524,13 @@ where
     }
 }
 
-impl<CS: ManualClock> Simulator<CS>
+impl<CS: ManualClock, S: Scheme, C: Command, M: Mempool<C>> Simulator<CS, S, C, M>
 where
     CS::Clock: Debug,
 {
-    pub fn tick<DP: DeliveryPolicy<CS>>(
+    pub fn tick<DP: DeliveryPolicy<CS, S, C, M>>(
         &mut self,
-        adversary: &mut Adversary<CS, DP>,
+        adversary: &mut Adversary<CS, DP, S, C, M>,
     ) -> Result<bool> {
         let Some((node_id, now, effects)) = self.advance_next_time(adversary)? else {
             return Ok(false);
@@ -580,7 +593,7 @@ where
                 packet: Packet { from, to, bytes },
                 ..
             } => {
-                let msg = ProtocolMessage::<TestScheme, TestCommand>::decode_all(&mut &bytes[..])
+                let msg = ProtocolMessage::<S, C>::decode_all(&mut &bytes[..])
                     .map_err(|err| anyhow!("undecodable message from {from:?}: {err:?}"))?;
                 let label =
                     traced.then(|| format!("received {} from {}", describe(&msg), node(from)));
@@ -591,7 +604,7 @@ where
                 let mut inputs = Vec::with_capacity(blocks.len());
                 let mut redundant = 0;
                 for bytes in blocks {
-                    let block = Block::<TestScheme, TestCommand>::decode_all(&mut &bytes[..])
+                    let block = Block::<S, C>::decode_all(&mut &bytes[..])
                         .map_err(|err| anyhow!("undecodable block: {err:?}"))?;
                     redundant +=
                         usize::from(traced && self.state.stores_block(node_id, &block.hash));
@@ -621,16 +634,10 @@ where
         Ok(ProcessEventResult { label, synced })
     }
 
-    fn advance_next_time<DP: DeliveryPolicy<CS>>(
+    fn advance_next_time<DP: DeliveryPolicy<CS, S, C, M>>(
         &mut self,
-        adversary: &mut Adversary<CS, DP>,
-    ) -> Result<
-        Option<(
-            NodeID,
-            CS::Clock,
-            Effects<TestScheme, TestCommand, CS::Clock>,
-        )>,
-    > {
+        adversary: &mut Adversary<CS, DP, S, C, M>,
+    ) -> Result<Option<(NodeID, CS::Clock, Effects<S, C, CS::Clock>)>> {
         let Some(event) = self.next_event() else {
             return Ok(None);
         };
@@ -689,7 +696,7 @@ where
         message_id: Option<u64>,
         result: ProcessEventResult,
         executed_behaviors: Vec<&'static str>,
-        effects: &NodeEffects<CS>,
+        effects: &NodeEffects<CS, S, C>,
     ) {
         let Some(label) = result.label else {
             return;
@@ -728,7 +735,7 @@ where
         now: CS::Clock,
         node_id: NodeID,
         action: &'static str,
-        effects: &NodeEffects<CS>,
+        effects: &NodeEffects<CS, S, C>,
     ) {
         if self.trace.is_none() {
             return;
@@ -747,7 +754,7 @@ where
         id: u64,
         from: NodeID,
         to: NodeID,
-        msg: &ProtocolMessage<TestScheme, TestCommand>,
+        msg: &ProtocolMessage<S, C>,
         dropped: bool,
     ) {
         if let Some(trace) = &mut self.trace {
@@ -756,10 +763,13 @@ where
     }
 
     fn snapshot(&self, node_id: NodeID) -> Option<Snapshot> {
-        let storage: &dyn ReadStorage<TestScheme, TestCommand> =
-            self.state.nodes.get(&node_id)?.storage();
-        let high_qc = storage.get_high_qc().expect("in-memory storage read failed");
-        let view = storage.get_cur_view().expect("in-memory storage read failed");
+        let storage: &dyn ReadStorage<S, C> = self.state.nodes.get(&node_id)?.storage();
+        let high_qc = storage
+            .get_high_qc()
+            .expect("in-memory storage read failed");
+        let view = storage
+            .get_cur_view()
+            .expect("in-memory storage read failed");
         Some(Snapshot {
             view,
             high_qc: high_qc.view(),
@@ -776,8 +786,8 @@ where
     fn apply_behavior(
         &mut self,
         node_id: NodeID,
-        proxy: &mut ByzantineProxy<'_, CS>,
-    ) -> Result<NodeEffects<CS>> {
+        proxy: &mut ByzantineProxy<'_, CS, S, C, M>,
+    ) -> Result<NodeEffects<CS, S, C>> {
         let Some(mut replica) = self.state.nodes.remove(&node_id) else {
             return Ok(no_effects());
         };
@@ -788,11 +798,11 @@ where
 
     fn run_behavior(
         node_id: NodeID,
-        replica: &mut Replica<CS>,
-        state: &GlobalState<CS>,
+        replica: &mut Replica<CS, S, C, M>,
+        state: &GlobalState<CS, S, C, M>,
         randomness: &Randomness,
-        proxy: &mut ByzantineProxy<'_, CS>,
-    ) -> Result<NodeEffects<CS>> {
+        proxy: &mut ByzantineProxy<'_, CS, S, C, M>,
+    ) -> Result<NodeEffects<CS, S, C>> {
         let mut effects = no_effects();
         while let Some(input) = replica.pop_input() {
             let mut context = ByzantineContext::new(node_id, replica, state, randomness.clone());
@@ -801,11 +811,11 @@ where
         Ok(effects)
     }
 
-    pub fn execute_effects<DP: DeliveryPolicy<CS>>(
+    pub fn execute_effects<DP: DeliveryPolicy<CS, S, C, M>>(
         &mut self,
         now: CS::Clock,
         node_id: NodeID,
-        effects: Effects<TestScheme, TestCommand, CS::Clock>,
+        effects: Effects<S, C, CS::Clock>,
         policy: &mut DP,
     ) -> Result<()> {
         if !self.state.nodes.contains_key(&node_id) {
@@ -912,11 +922,11 @@ where
         Ok(())
     }
 
-    fn route<DP: DeliveryPolicy<CS>>(
+    fn route<DP: DeliveryPolicy<CS, S, C, M>>(
         &self,
         policy: &mut DP,
         now: CS::Clock,
-        packet: &DeliveryPacket,
+        packet: &DeliveryPacket<S, C>,
     ) -> Option<CS::Clock> {
         let context = DeliveryContext {
             now,
@@ -928,13 +938,10 @@ where
         }
     }
 
-    pub fn missing_branch(&self, node_id: NodeID, digest: TestDigest) -> Vec<Vec<u8>> {
-        let lookup = |id: &NodeID, hash: &TestDigest| {
-            ReadStorage::<TestScheme, TestCommand>::get_block_by_hash(
-                self.state.nodes[id].storage(),
-                hash,
-            )
-            .expect("in-memory storage read failed")
+    pub fn missing_branch(&self, node_id: NodeID, digest: S::Digest) -> Vec<Vec<u8>> {
+        let lookup = |id: &NodeID, hash: &S::Digest| {
+            ReadStorage::<S, C>::get_block_by_hash(self.state.nodes[id].storage(), hash)
+                .expect("in-memory storage read failed")
         };
         let mut branch = Vec::new();
         let mut cursor = digest;
@@ -947,5 +954,31 @@ where
         }
         branch.reverse();
         branch
+    }
+}
+
+impl<CS: ManualClock> Simulator<CS>
+where
+    CS::Clock: Debug,
+{
+    pub fn recover_node<DP: DeliveryPolicy<CS>>(
+        &mut self,
+        node_id: NodeID,
+        storage: NodeStorage,
+        policy: &mut DP,
+    ) -> Result<()> {
+        let n = self.state.committee_size;
+        let view = ReadStorage::<TestScheme, TestCommand>::get_cur_view(&storage)?;
+        self.recover_node_with(
+            node_id,
+            storage,
+            Notary::new(Arc::new(TestScheme {
+                n,
+                id: Some(node_id),
+            })),
+            TestMempool::new(u64::from(u32::from(node_id)) * COMMAND_SPACE + view + 1),
+            genesis_config(TestScheme { n, id: None }),
+            policy,
+        )
     }
 }

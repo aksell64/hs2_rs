@@ -109,15 +109,14 @@ impl Drop for Tob {
     }
 }
 
-pub fn genesis(n: u32, tag: &str) -> GenesisConfig<TestScheme, Batch> {
+pub fn genesis(n: u32) -> GenesisConfig<TestScheme, Batch> {
     let scheme = TestScheme { n, id: None };
     let notary = Notary::new(Arc::new(TestScheme { n, id: None }));
     let cmd = Batch::default();
-    let hash = genesis_hash(&notary, &cmd, tag.as_bytes());
+    let hash = genesis_hash(&notary, &cmd);
     GenesisConfig {
         qc: qc(&scheme, 0, hash),
         cmd,
-        tag: tag.to_string(),
     }
 }
 
@@ -141,7 +140,7 @@ pub fn spawn_cluster(n: u32) -> Result<Vec<Tob>, NodeError> {
                 TokioSource,
                 RoundRobin::new(n),
                 Deliveries { tx },
-                genesis(n, "tob"),
+                genesis(n),
                 id,
             )?;
             Ok(Tob {

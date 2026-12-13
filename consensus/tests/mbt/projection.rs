@@ -1,13 +1,17 @@
-use crate::adapter::{Adapter, C, Replica, S};
+use crate::adapter::Adapter;
+use crate::dsl::VirtualClock;
+use crate::simulator::Replica;
 use anyhow::{Context, anyhow, bail, ensure};
 use codec::{DecodeAll, Encode};
-use hotstuff_consensus::mocks::scheme::{TestCommand, TestSignature};
+use hotstuff_consensus::mocks::mempool::IncrementalMempool;
+use hotstuff_consensus::mocks::scheme::{IncrementalScheme, TestCommand, TestSignature};
 use hotstuff_consensus::network::network::Packet;
 use hotstuff_consensus::storage::ReadStorage;
 use hotstuff_consensus::types::View;
 use hotstuff_consensus::types::block::{Block, Proposal};
 use hotstuff_consensus::types::certificate::{BlockQC, QuorumCertificate};
-use hotstuff_consensus::types::crypto::{Notary, Signable};
+use hotstuff_consensus::types::crypto::{Hashable, Notary};
+use hotstuff_consensus::types::mempool::Mempool;
 use hotstuff_consensus::types::message::Message;
 use hotstuff_consensus::types::vote::Vote;
 use hotstuff_consensus::types::wish::Wish;
@@ -19,12 +23,25 @@ use itf::value::Record;
 use quint_connect::{Result, State};
 use serde::Deserialize;
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::Arc;
 
 #[derive(Debug, PartialEq, Deserialize)]
 pub struct Spec {
     nodes_states: BTreeMap<u32, SpecNode>,
     net: SpecNet,
+    block_generator: SpecBlockGenerator,
+    blocksyncs: BTreeMap<u32, SpecBlockSync>,
+}
+
+#[derive(Debug, PartialEq, Deserialize)]
+pub struct SpecBlockGenerator {
+    next_hash: u64,
+    next_cmd: u64,
+    blocks: BTreeMap<i64, SpecBlock>,
+}
+
+#[derive(Debug, PartialEq, Deserialize)]
+pub struct SpecBlockSync {
+    requested: BTreeSet<i64>,
 }
 
 #[derive(Debug, PartialEq, Deserialize)]
@@ -84,6 +101,7 @@ pub enum SpecSignature {
 #[derive(Debug, PartialEq, Deserialize)]
 pub struct SpecBlock {
     hash: i64,
+    cmd: u64,
     parent: i64,
     height: u64,
     justify: SpecQC,
@@ -111,7 +129,7 @@ pub enum SpecMessage {
     QCMsg(SpecQC),
 }
 
-impl State<Adapter> for Spec {
+impl<R: AsRef<Adapter>> State<R> for Spec {
     fn from_spec(value: Value) -> Result<Self> {
         let Value::Record(record) = value else {
             bail!("spec state is not a record");
@@ -124,15 +142,28 @@ impl State<Adapter> for Spec {
         Ok(Self::deserialize(Value::Record(short))?)
     }
 
-    fn from_driver(adapter: &Adapter) -> Result<Self> {
+    fn from_driver(run: &R) -> Result<Self> {
+        let adapter = run.as_ref();
         let state = adapter.state();
         let mut nodes_states = BTreeMap::new();
         let mut inbox = BTreeMap::new();
+        let mut blocksyncs = BTreeMap::new();
         for id in state.running() {
             let node = state
                 .replica(id)
                 .with_context(|| format!("node {id:?} is not running"))?;
             nodes_states.insert(u32::from(id), project_node(adapter, id, node)?);
+            blocksyncs.insert(
+                u32::from(id),
+                SpecBlockSync {
+                    requested: adapter
+                        .sync_requests(id)
+                        .map(|hash| adapter.spec_hash(hash))
+                        .collect::<Result<_>>()?,
+                },
+            );
+        }
+        for id in adapter.inbox_nodes() {
             let packets = state
                 .timeline()
                 .iter_packets_to(id)
@@ -143,20 +174,44 @@ impl State<Adapter> for Spec {
         Ok(Spec {
             nodes_states,
             net: SpecNet { inbox },
+            blocksyncs,
+            block_generator: SpecBlockGenerator {
+                next_hash: adapter.scheme.next_hash(),
+                next_cmd: adapter.mempool.next_cmd(),
+                blocks: adapter
+                    .known_blocks()
+                    .iter()
+                    .map(|block| {
+                        Ok((
+                            adapter.spec_hash(block.hash)?,
+                            project_block(adapter, block)?,
+                        ))
+                    })
+                    .collect::<Result<_>>()?,
+            },
         })
     }
 }
 
-fn read(node: &Replica) -> &impl ReadStorage<S, C> {
+fn read(
+    node: &Replica<VirtualClock, IncrementalScheme, TestCommand, IncrementalMempool>,
+) -> &impl ReadStorage<IncrementalScheme, TestCommand> {
     node.storage()
 }
 
-fn project_node(adapter: &Adapter, id: NodeID, node: &Replica) -> Result<SpecNode> {
+fn project_node(
+    adapter: &Adapter,
+    id: NodeID,
+    node: &Replica<VirtualClock, IncrementalScheme, TestCommand, IncrementalMempool>,
+) -> Result<SpecNode> {
     let db = read(node);
     let mut block_by_hash = BTreeMap::new();
-    for (digest, hash) in adapter.known_hashes() {
-        if let Some(block) = db.get_block_by_hash(digest)? {
-            block_by_hash.insert(*hash, project_block(adapter, &block)?);
+    for known in adapter.known_blocks() {
+        if let Some(block) = db.get_block_by_hash(&known.hash)? {
+            block_by_hash.insert(
+                adapter.spec_hash(known.hash)?,
+                project_block(adapter, &block)?,
+            );
         }
     }
     let timers = adapter
@@ -185,7 +240,7 @@ fn project_node(adapter: &Adapter, id: NodeID, node: &Replica) -> Result<SpecNod
 }
 
 fn project_packet(adapter: &Adapter, sender: NodeID, bytes: &[u8]) -> Result<SpecPacket> {
-    let message = Message::<S, C>::decode_all(&mut &bytes[..])
+    let message = Message::<IncrementalScheme, TestCommand>::decode_all(&mut &bytes[..])
         .map_err(|err| anyhow!("failed to decode message from {sender:?}: {err}"))?;
     let msg = match message {
         Message::ProposalMsg(proposal) => SpecMessage::ProposalMsg {
@@ -213,13 +268,14 @@ fn project_packet(adapter: &Adapter, sender: NodeID, bytes: &[u8]) -> Result<Spe
     })
 }
 
-pub fn project_spec_packet(adapter: &mut Adapter, to: NodeID, packet: SpecPacket) -> Result<Packet> {
+pub fn project_spec_packet(
+    adapter: &mut Adapter,
+    to: NodeID,
+    packet: SpecPacket,
+) -> Result<Packet> {
     let from = NodeID(packet.sender);
-    let notary = Notary::new(Arc::new(S {
-        n: adapter.state().committee_size(),
-        id: Some(from),
-    }));
-    let message: Message<S, C> = match packet.msg {
+    let notary = adapter.notary(from);
+    let message: Message<IncrementalScheme, TestCommand> = match packet.msg {
         SpecMessage::ProposalMsg { block, view } => Message::ProposalMsg(Proposal {
             block: project_spec_block(adapter, &notary, block)?,
             view,
@@ -249,34 +305,41 @@ pub fn project_spec_packet(adapter: &mut Adapter, to: NodeID, packet: SpecPacket
 
 fn project_spec_block(
     adapter: &mut Adapter,
-    notary: &Notary<S>,
+    notary: &Notary<IncrementalScheme>,
     block: SpecBlock,
-) -> Result<Block<S, C>> {
-    if let Some(hash) = adapter
-        .known_hashes()
-        .find_map(|(&hash, &spec_hash)| (spec_hash == block.hash).then_some(hash))
+) -> Result<Block<IncrementalScheme, TestCommand>> {
+    let expected_hash = adapter.from_spec_hash(block.hash)?;
+    if let Some(stored) = adapter
+        .known_blocks()
+        .into_iter()
+        .find(|stored| stored.hash == expected_hash)
     {
-        for id in adapter.state().running() {
-            let node = adapter
-                .state()
-                .replica(id)
-                .with_context(|| format!("node {id:?} is not running"))?;
-            if let Some(stored) = read(node).get_block_by_hash(&hash)? {
-                ensure!(
-                    project_block(adapter, &stored)? == block,
-                    "conflicting contents for spec block {}",
-                    block.hash,
-                );
-                return Ok(stored);
-            }
-        }
+        ensure!(
+            project_block(adapter, &stored)? == block,
+            "conflicting contents for spec block {}",
+            block.hash
+        );
+        return Ok(stored);
     }
-
+    ensure!(
+        block.hash == i64::try_from(adapter.scheme.next_hash())?,
+        "unexpected fresh block hash {}",
+        block.hash
+    );
+    ensure!(
+        block.cmd == adapter.mempool.next_cmd(),
+        "unexpected fresh block command {}",
+        block.cmd
+    );
     let parent = adapter.from_spec_hash(block.parent)?;
     let justify = project_spec_qc(adapter, notary, block.justify)?;
-    let cmd = TestCommand(u64::try_from(block.hash)?);
+    let cmd = adapter.mempool.next_command();
     let hash = notary.block_hash(&parent, &cmd, &justify, block.height);
-    adapter.register_spec_hash(hash, block.hash)?;
+    ensure!(
+        hash == expected_hash,
+        "generated hash does not match spec block {}",
+        block.hash
+    );
     Ok(Block {
         parent,
         cmd,
@@ -286,7 +349,11 @@ fn project_spec_block(
     })
 }
 
-fn project_spec_qc(adapter: &Adapter, notary: &Notary<S>, qc: SpecQC) -> Result<BlockQC<S>> {
+fn project_spec_qc(
+    adapter: &Adapter,
+    notary: &Notary<IncrementalScheme>,
+    qc: SpecQC,
+) -> Result<BlockQC<IncrementalScheme>> {
     project_spec_cert(
         notary,
         Vote {
@@ -297,11 +364,11 @@ fn project_spec_qc(adapter: &Adapter, notary: &Notary<S>, qc: SpecQC) -> Result<
     )
 }
 
-fn project_spec_cert<T: Signable>(
-    notary: &Notary<S>,
+fn project_spec_cert<T: Hashable>(
+    notary: &Notary<IncrementalScheme>,
     subject: T,
     certificate: SpecCert,
-) -> Result<QuorumCertificate<S, T>> {
+) -> Result<QuorumCertificate<IncrementalScheme, T>> {
     let SpecSignature::QuorumCert(signers) = certificate.signature;
     notary
         .aggregate(
@@ -313,16 +380,20 @@ fn project_spec_cert<T: Signable>(
         .map_err(|err| anyhow!("failed to reconstruct certificate: {err:?}"))
 }
 
-fn project_block(adapter: &Adapter, block: &Block<S, C>) -> Result<SpecBlock> {
+fn project_block(
+    adapter: &Adapter,
+    block: &Block<IncrementalScheme, TestCommand>,
+) -> Result<SpecBlock> {
     Ok(SpecBlock {
         hash: adapter.spec_hash(block.hash)?,
+        cmd: block.cmd.0,
         parent: adapter.spec_hash(block.parent)?,
         height: block.height,
         justify: project_qc(adapter, &block.justify)?,
     })
 }
 
-fn project_qc(adapter: &Adapter, qc: &BlockQC<S>) -> Result<SpecQC> {
+fn project_qc(adapter: &Adapter, qc: &BlockQC<IncrementalScheme>) -> Result<SpecQC> {
     Ok(SpecQC {
         certificate: project_cert(qc),
         block: adapter.spec_hash(qc.block())?,
@@ -330,7 +401,7 @@ fn project_qc(adapter: &Adapter, qc: &BlockQC<S>) -> Result<SpecQC> {
     })
 }
 
-fn project_cert<T>(qc: &QuorumCertificate<S, T>) -> SpecCert {
+fn project_cert<T>(qc: &QuorumCertificate<IncrementalScheme, T>) -> SpecCert {
     let signers = qc
         .raw
         .aggregate()

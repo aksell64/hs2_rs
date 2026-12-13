@@ -1,7 +1,7 @@
-use crate::rng::{Randomness, SplitMix64};
-use crate::simulator::{Context, GlobalState, ManualClock, Simulator};
-use crate::trace::{Trace, node, record_violation, with_name};
 use anyhow::{Context as _, Result, bail};
+use crate::rng::{Randomness, SplitMix64};
+use crate::simulator::{Context, GlobalState, ManualClock, Replica, Simulator};
+use crate::trace::{Trace, node, record_violation, with_name};
 use hotstuff_consensus::mocks::genesis::genesis_config;
 use hotstuff_consensus::mocks::kv::MemoryKV;
 use hotstuff_consensus::mocks::mempool::TestMempool;
@@ -12,15 +12,19 @@ use hotstuff_consensus::sm::NodeState;
 use hotstuff_consensus::storage::ReadStorage;
 use hotstuff_consensus::storage::kv_storage::KVStorage;
 use hotstuff_consensus::types::View;
+use hotstuff_consensus::types::block::Command;
 use hotstuff_consensus::types::clock::ClockSource;
 use hotstuff_consensus::types::crypto::Notary;
+use hotstuff_consensus::types::mempool::Mempool;
+use hotstuff_crypto::sign::Scheme;
 use hotstuff_types::node::NodeID;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-pub type Sim = Simulator<VirtualClock>;
-pub type State = GlobalState<VirtualClock>;
+pub type Sim<S = TestScheme, C = TestCommand, M = TestMempool> = Simulator<VirtualClock, S, C, M>;
+pub type State<S = TestScheme, C = TestCommand, M = TestMempool> =
+    GlobalState<VirtualClock, S, C, M>;
 
 #[derive(Clone, Copy, Debug)]
 pub enum NodeSelector {
@@ -126,12 +130,7 @@ impl Setup {
     }
 
     pub fn build(&self) -> Result<Sim> {
-        let clock = VirtualClock::default();
-        let mut nodes = BTreeMap::new();
-        for id in (0..self.n).map(NodeID::from) {
-            if self.crashed.contains(&id) {
-                continue;
-            }
+        self.build_with(|id, clock, timeouts, leaders| {
             let (replica, _) = NodeState::new(
                 Notary::new(Arc::new(TestScheme {
                     n: self.n,
@@ -140,13 +139,38 @@ impl Setup {
                 KVStorage::new(MemoryKV::new()),
                 TestMempool::new(u64::from(u32::from(id)) * COMMAND_SPACE + 1),
                 id,
+                clock,
+                timeouts,
+                leaders,
+                genesis_config(TestScheme { n: self.n, id: None }),
+            )?;
+            Ok(replica)
+        })
+    }
+
+    pub fn build_with<S: Scheme, C: Command, M: Mempool<C>>(
+        &self,
+        mut create_node: impl FnMut(
+            NodeID,
+            VirtualClock,
+            FixedPolicy<u64>,
+            RoundRobin,
+        ) -> Result<Replica<VirtualClock, S, C, M>>,
+    ) -> Result<Sim<S, C, M>> {
+        let clock = VirtualClock::default();
+        let mut nodes = BTreeMap::new();
+        for id in (0..self.n).map(NodeID::from) {
+            if self.crashed.contains(&id) {
+                continue;
+            }
+            let replica = create_node(
+                id,
                 clock.clone(),
                 FixedPolicy {
                     view_timeout: self.view_timeout,
                     lock_timeout: self.lock_timeout,
                 },
                 RoundRobin::new(self.n),
-                genesis_config(self.n, "sim"),
             )?;
             nodes.insert(id, replica);
         }
@@ -203,14 +227,18 @@ impl Setup {
     }
 }
 
-pub fn min_committed_height(ctx: &Context<'_, VirtualClock>) -> u64 {
+pub fn min_committed_height<S: Scheme, C: Command, M: Mempool<C>>(
+    ctx: &Context<'_, VirtualClock, S, C, M>,
+) -> u64 {
     ctx.honest_nodes()
         .map(|id| ctx.state.committed_height(id))
         .min()
         .unwrap_or(0)
 }
 
-pub fn max_committed_height(ctx: &Context<'_, VirtualClock>) -> u64 {
+pub fn max_committed_height<S: Scheme, C: Command, M: Mempool<C>>(
+    ctx: &Context<'_, VirtualClock, S, C, M>,
+) -> u64 {
     ctx.honest_nodes()
         .map(|id| ctx.state.committed_height(id))
         .max()
@@ -232,15 +260,21 @@ pub fn committed_proposers(state: &State, id: NodeID) -> Result<BTreeSet<NodeID>
     Ok(proposers)
 }
 
-pub fn min_view(ctx: &Context<'_, VirtualClock>) -> View {
+pub fn min_view<S: Scheme, C: Command, M: Mempool<C>>(
+    ctx: &Context<'_, VirtualClock, S, C, M>,
+) -> View {
     ctx.honest_views().map(|(_, view)| view).min().unwrap_or(0)
 }
 
-pub fn max_view(ctx: &Context<'_, VirtualClock>) -> View {
+pub fn max_view<S: Scheme, C: Command, M: Mempool<C>>(
+    ctx: &Context<'_, VirtualClock, S, C, M>,
+) -> View {
     ctx.honest_views().map(|(_, view)| view).max().unwrap_or(0)
 }
 
-pub fn time_reached(time: u64) -> impl Fn(&Context<'_, VirtualClock>) -> bool {
+pub fn time_reached<S: Scheme, C: Command, M: Mempool<C>>(
+    time: u64,
+) -> impl Fn(&Context<'_, VirtualClock, S, C, M>) -> bool {
     move |ctx| ctx.state.next_time().is_none_or(|at| at > time)
 }
 

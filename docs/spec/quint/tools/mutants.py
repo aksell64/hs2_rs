@@ -123,7 +123,7 @@ def add_byzantine_setup(spec: Path, mutant: dict) -> None:
     types.write_text(text[:-1] + f"  pure def is_byzantine(id: NodeID): bool = Set({nodes}).contains(id)\n}}\n")
     consensus = spec / "consensus.qnt"
     insert_once(consensus, "    id: NodeID,\n", "    deviations: int,\n")
-    insert_once(consensus, "      id: id,\n", "      deviations: 0,\n")
+    insert_once(consensus, "    id: id,\n", "    deviations: 0,\n")
     main = spec / "main.qnt"
     text = main.read_text().rstrip()
     assert text.endswith("}")

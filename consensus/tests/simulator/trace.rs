@@ -1,14 +1,16 @@
 use crate::viewer::{self, ViewerTrace};
-use hotstuff_consensus::mocks::scheme::{TestCommand, TestScheme};
-use hotstuff_consensus::types::message::{Message as ProtocolMessage, Recipient};
+use hotstuff_consensus::mocks::scheme::TestDigest;
 use hotstuff_consensus::sm::Effects;
 use hotstuff_consensus::timer::service::TimerCommand;
 use hotstuff_consensus::types::EpochTimeouts;
 use hotstuff_consensus::types::View;
+use hotstuff_consensus::types::block::Command;
 use hotstuff_consensus::types::clock::Clock;
+use hotstuff_consensus::types::message::{Message as ProtocolMessage, Recipient};
+use hotstuff_crypto::sign::{Digest, Scheme};
 use hotstuff_types::node::NodeID;
 use std::cell::{Cell, RefCell};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt::Debug;
 use std::fs::{self, File};
 use std::io::{self, BufWriter, Write};
@@ -36,12 +38,12 @@ pub fn with_name<T>(name: &'static str, run: impl FnOnce() -> T) -> T {
     run()
 }
 
-pub struct Trace {
+pub struct Trace<D: Digest = TestDigest> {
     path: PathBuf,
     head: String,
     notes: Vec<String>,
-    lanes: Lanes,
-    pub viewer: ViewerTrace,
+    lanes: Lanes<D>,
+    pub viewer: ViewerTrace<D>,
 }
 
 #[derive(PartialEq)]
@@ -83,7 +85,7 @@ impl Snapshot {
     }
 }
 
-impl Trace {
+impl<D: Digest> Trace<D> {
     pub fn create(setup: &str, n: u32, seed: u64, crashed: &BTreeSet<NodeID>) -> io::Result<Self> {
         let thread = std::thread::current();
         let test = NAME
@@ -125,12 +127,12 @@ impl Trace {
         self.lanes.mark(at, label);
     }
 
-    pub fn step<CL: Clock + Debug>(
+    pub fn step<S: Scheme<Digest = D>, C: Command, CL: Clock + Debug>(
         &mut self,
         now: CL,
         node_id: NodeID,
         event: &str,
-        effects: &Effects<TestScheme, TestCommand, CL>,
+        effects: &Effects<S, C, CL>,
         snapshot: Option<Snapshot>,
     ) {
         self.lanes.record(now, node_id, event, effects, snapshot);
@@ -149,7 +151,7 @@ impl Trace {
     }
 }
 
-impl Drop for Trace {
+impl<D: Digest> Drop for Trace<D> {
     fn drop(&mut self) {
         if let Err(err) = self.write() {
             eprintln!("trace: failed to write {}: {err}", self.path.display());
@@ -167,20 +169,20 @@ impl Drop for Trace {
     }
 }
 
-struct Lanes {
+struct Lanes<D> {
     n: u32,
     rows: Vec<String>,
     states: BTreeMap<NodeID, Snapshot>,
-    block_views: BTreeMap<[u8; 4], View>,
+    block_views: HashMap<D, View>,
 }
 
-impl Lanes {
+impl<D: Digest> Lanes<D> {
     fn new(n: u32) -> Self {
         Self {
             n,
             rows: Vec::new(),
             states: BTreeMap::new(),
-            block_views: BTreeMap::new(),
+            block_views: HashMap::new(),
         }
     }
 
@@ -190,12 +192,12 @@ impl Lanes {
             .push(format!("| **{at:?}** | {} |", cells.join(" | ")));
     }
 
-    fn record<CL: Clock + Debug>(
+    fn record<S: Scheme<Digest = D>, C: Command, CL: Clock + Debug>(
         &mut self,
         now: CL,
         node_id: NodeID,
         event: &str,
-        effects: &Effects<TestScheme, TestCommand, CL>,
+        effects: &Effects<S, C, CL>,
         snapshot: Option<Snapshot>,
     ) {
         let at = format!("{now:?}");
@@ -207,8 +209,7 @@ impl Lanes {
                 recipient(&envelope.to)
             ));
             if let ProtocolMessage::ProposalMsg(proposal) = &envelope.msg {
-                self.block_views
-                    .insert(proposal.block.hash.0, proposal.view);
+                self.block_views.insert(proposal.block.hash, proposal.view);
             }
         }
         for command in &effects.timers {
@@ -228,7 +229,7 @@ impl Lanes {
         for block in &effects.committed {
             let view = self
                 .block_views
-                .get(&block.hash.0)
+                .get(&block.hash)
                 .map_or(String::new(), |view| format!(" (v{view})"));
             lines.push(format!("↳ **commit h{}{view}**", block.height));
         }
@@ -293,7 +294,7 @@ pub fn node(id: NodeID) -> String {
     format!("n{}", u32::from(id))
 }
 
-pub fn describe(msg: &ProtocolMessage<TestScheme, TestCommand>) -> String {
+pub fn describe<S: Scheme, C: Command>(msg: &ProtocolMessage<S, C>) -> String {
     match msg {
         ProtocolMessage::ProposalMsg(proposal) => {
             format!("Proposal(v{}, h{})", proposal.view, proposal.block.height)

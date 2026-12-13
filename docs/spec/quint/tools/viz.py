@@ -8,7 +8,7 @@ import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from analyze import describe, entries, fmt, nodes_of, num, received_index, signers, var  # noqa: E402
+from analyze import committed_hashes, describe, entries, fmt, nodes_of, num, received_index, signers, var  # noqa: E402
 
 VIEWER = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'viewer.html')
 MODELS = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'models.qnt')
@@ -55,7 +55,7 @@ def node_state(n, sync):
         'voted_view': num(c['voted_view']),
         'exec_height': num(c['exec_height']),
         'exec_hash': num(c['exec_hash']),
-        'committed': [num(b['hash']) for b in kv['committed_branch']],
+        'committed': committed_hashes(kv),
         'stored': sorted(num(k) for k, _ in entries(kv['block_by_hash'])),
         'sent_wish': num_set(pm['sent_wish']),
         'statuses': num_set(pm['statuses']),

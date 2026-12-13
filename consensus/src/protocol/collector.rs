@@ -3,7 +3,7 @@ use crate::storage::{KVError, ReadWriteStorage};
 use crate::types::View;
 use crate::types::block::Command;
 use crate::types::certificate::{QuorumCertificate, Signature, SignedVote, SignedWish};
-use crate::types::crypto::{Notary, Signable};
+use crate::types::crypto::{Hashable, Notary};
 use crate::types::vote::Vote;
 use crate::types::wish::Wish;
 use hotstuff_crypto::sign::Scheme;
@@ -104,7 +104,7 @@ impl<S: Scheme> Collector<S> {
         Ok(Ready(qc))
     }
 
-    fn aggregate<T: Signable + PartialEq>(
+    fn aggregate<T: Hashable + PartialEq>(
         &self,
         subject: T,
         signatures: Vec<Signature<S, T>>,

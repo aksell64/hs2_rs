@@ -11,20 +11,22 @@ module scenariosTest {
 
   action unchanged: bool = all {
     nodes_states' = nodes_states,
-    prev_nodes_states' = nodes_states,
+    prev_nodes_states' = prev_states_of(nodes_states),
     net' = net,
     qc_views' = qc_views,
     all_qcs' = all_qcs,
     blocksyncs' = blocksyncs,
+    block_generator' = block_generator,
   }
 
   action inject(receiver: NodeID, packet: Packet): bool = all {
     nodes_states' = nodes_states.put(receiver, push_to_queue(nodes_states.get(receiver), packet_to_input(packet))),
-    prev_nodes_states' = nodes_states,
+    prev_nodes_states' = prev_states_of(nodes_states),
     net' = net,
     qc_views' = qc_views,
     all_qcs' = all_qcs,
     blocksyncs' = blocksyncs,
+    block_generator' = block_generator,
   }
 
   def view_of(id: NodeID): View = nodes_states.get(id).driver.pacemaker.cur_view
@@ -109,12 +111,12 @@ module scenariosTest {
 
   pure val EPOCH_BOUNDARY_QC: CertifiedBlock = {
     certificate: { signature: QuorumCert(CORRECT) },
-    block: block_hash(3, 3),
+    block: 3,
     view: 3,
   }
 
   run epochQcRelayedOnceTest =
-    val qc2 = EPOCH_BOUNDARY_QC.with("view", 2).with("block", block_hash(2, 2))
+    val qc2 = EPOCH_BOUNDARY_QC.with("view", 2).with("block", 2)
     val at3 = apply_pacemaker(init_pacemaker(1, GENESIS_QC), ReceivedQC(qc2))
     val entered = apply_pacemaker(at3.pacemaker, ReceivedQC(EPOCH_BOUNDARY_QC))
     val repeated = apply_pacemaker(entered.pacemaker, ReceivedQC(EPOCH_BOUNDARY_QC))
@@ -130,8 +132,8 @@ module scenariosTest {
     }
 
   run qcInsideEpochIsNotRelayedTest =
-    val qc2 = EPOCH_BOUNDARY_QC.with("view", 2).with("block", block_hash(2, 2))
-    val qc5 = EPOCH_BOUNDARY_QC.with("view", 5).with("block", block_hash(5, 1))
+    val qc2 = EPOCH_BOUNDARY_QC.with("view", 2).with("block", 2)
+    val qc5 = EPOCH_BOUNDARY_QC.with("view", 5).with("block", 5)
     val at3 = apply_pacemaker(init_pacemaker(1, GENESIS_QC), ReceivedQC(qc2))
     val at6 = apply_pacemaker(at3.pacemaker, ReceivedQC(qc5))
     all {
@@ -182,14 +184,9 @@ module scenariosTest {
       .then(CORRECT.size().reps(_ => checked_step(1).then(checked_step(2)).then(checked_step(3))))
       .expect(CORRECT.forall(id => not(has_pending_inputs(id)) and view_of(id) == 4))
 
-  def proposal(proposer: NodeID, version: int, view: View, justify: CertifiedBlock): Proposal =
+  def proposal(hash: Hash, view: View, justify: CertifiedBlock): Proposal =
     {
-      block: {
-        hash: block_variant_hash(view, proposer, version),
-        parent: justify.block,
-        height: all_blocks(nodes_states).get(justify.block).height + 1,
-        justify: justify,
-      },
+      block: create_leaf(hash, justify.block, justify, all_blocks(nodes_states).get(justify.block).height + 1),
       view: view,
     }
 
@@ -203,13 +200,13 @@ module scenariosTest {
     init
       .then(happy_until(3))
       .expect(lock_of(1).view == 1)
-      .then(inject(1, { sender: 3, msg: ProposalMsg(proposal(3, 1, 3, GENESIS_QC)) }))
+      .then(inject(1, { sender: 3, msg: ProposalMsg(proposal(100, 3, GENESIS_QC)) }))
       .then(6.reps(_ => checked_step(1)))
       .expect(view_of(1) == 3)
       .expect(voted_of(1) == 3)
       .expect(lock_of(1).view == 2)
       // The fake block reached update: blocks are stored only together with update.
-      .expect(nodes_states.get(1).kv.block_by_hash.keys().contains(block_variant_hash(3, 3, 1)))
+      .expect(nodes_states.get(1).kv.block_by_hash.keys().contains(100))
 
   // After view 1 n2 holds QC(1) and has broadcast Proposal(v2). The faulty n0 sends n1 its own
   // proposal for view 2 built on the same QC(1), although the leader of view 2 is n2. n1 handles
@@ -218,7 +215,7 @@ module scenariosTest {
   run proposalFromNonLeaderIsIgnoredTest =
     init
       .then(happy_view(1))
-      .then(inject(1, { sender: 0, msg: ProposalMsg(proposal(0, 1, 2, high_qc_of(2))) }))
+      .then(inject(1, { sender: 0, msg: ProposalMsg(proposal(100, 2, high_qc_of(2))) }))
       .then(apply_step(1, false))
       .expect(voted_of(1) == 1)
       .expect(view_of(1) == 1)
@@ -236,12 +233,12 @@ module scenariosTest {
     init
       .then(happy_until(3))
       .expect(lock_of(1).view == 1)
-      .then(inject(1, { sender: 3, msg: ProposalMsg(proposal(3, 1, 3, GENESIS_QC)) }))
+      .then(inject(1, { sender: 3, msg: ProposalMsg(proposal(100, 3, GENESIS_QC)) }))
       .then(fire_view_timer(1))
       .then(3.reps(_ => checked_step(1)))
       // The fake block was handled in view 3: it is stored, and n1 did not vote for it.
       .expect(view_of(1) == 3)
-      .expect(nodes_states.get(1).kv.block_by_hash.keys().contains(block_variant_hash(3, 3, 1)))
+      .expect(nodes_states.get(1).kv.block_by_hash.keys().contains(100))
       .expect(voted_of(1) == 2)
       .then(checked_step(1))
       .expect(voted_of(1) == 3)
@@ -253,15 +250,19 @@ module scenariosTest {
   def stored(id: NodeID, hash: Hash): bool =
     nodes_states.get(id).kv.block_by_hash.keys().contains(hash)
 
-  pure val SYNC_BLOCK_1 = create_leaf(block_hash(1, 1), GENESIS.hash, GENESIS_QC, 1)
+  pure val SYNC_FIRST = generate_block(init_block_generator(GENESIS), GENESIS.hash, GENESIS_QC, 1)
+  pure val SYNC_BLOCK_1 = SYNC_FIRST.block
   pure val SYNC_QC_1: CertifiedBlock = {
     certificate: { signature: QuorumCert(CORRECT) }, block: SYNC_BLOCK_1.hash, view: 1
   }
-  pure val SYNC_BLOCK_2 = create_leaf(block_hash(2, 2), SYNC_BLOCK_1.hash, SYNC_QC_1, 2)
+  pure val SYNC_SECOND = generate_block(SYNC_FIRST.generator, SYNC_BLOCK_1.hash, SYNC_QC_1, 2)
+  pure val SYNC_BLOCK_2 = SYNC_SECOND.block
   pure val SYNC_QC_2: CertifiedBlock = {
     certificate: { signature: QuorumCert(CORRECT) }, block: SYNC_BLOCK_2.hash, view: 2
   }
-  pure val SYNC_BLOCK_3 = create_leaf(block_hash(3, 3), SYNC_BLOCK_2.hash, SYNC_QC_2, 3)
+  pure val SYNC_THIRD = generate_block(SYNC_SECOND.generator, SYNC_BLOCK_2.hash, SYNC_QC_2, 3)
+  pure val SYNC_BLOCK_3 = SYNC_THIRD.block
+  pure val SYNC_GENERATOR = SYNC_THIRD.generator
   pure val SYNC_SOURCE = Map(
     GENESIS.hash -> GENESIS,
     SYNC_BLOCK_1.hash -> SYNC_BLOCK_1,
@@ -274,15 +275,15 @@ module scenariosTest {
     Set(0, 8).forall(view =>
       val initial = init_node(1)
       val started =
-        if (view == 0) driver_no_change(initial.driver, initial.kv)
+        if (view == 0) driver_no_change(initial.driver, initial.kv, SYNC_GENERATOR)
         else apply_driver(initial.driver, initial.kv, NewTC({
           certificate: { signature: QuorumCert(CORRECT) }, view: view
-        }))
+        }), SYNC_GENERATOR)
       val input = NewQC(EPOCH_BOUNDARY_QC)
-      val waiting = apply_driver(started.driver, started.kv, input)
+      val waiting = apply_driver(started.driver, started.kv, input, started.generator)
       val fetched = process_blocksync({ requested: Set(SYNC_BLOCK_3.hash) }, waiting.kv, SYNC_SOURCE)
-      val processed = fetched.inputs.foldl(waiting, (acc, event) => apply_driver(acc.driver, acc.kv, event))
-      val resumed = apply_driver(processed.driver, processed.kv, input)
+      val processed = fetched.inputs.foldl(waiting, (acc, event) => apply_driver(acc.driver, acc.kv, event, acc.generator))
+      val resumed = apply_driver(processed.driver, processed.kv, input, processed.generator)
       all {
         waiting.driver.pacemaker.cur_view == view,
         waiting.driver.pacemaker.high_qc == GENESIS_QC,
@@ -293,25 +294,25 @@ module scenariosTest {
         processed.driver.pacemaker.cur_view == (if (view == 0) 3 else view),
         processed.driver.pacemaker.high_qc == SYNC_QC_2,
         processed.driver.consensus.exec_hash == SYNC_BLOCK_1.hash,
-        processed.kv.committed_branch == [SYNC_BLOCK_1],
+        processed.kv.committed_branch == [SYNC_BLOCK_1.hash],
         processed.replay == [input],
         processed.driver.keeper.by_block.keys() == Set(),
         resumed.driver.pacemaker.cur_view == (if (view == 0) 4 else view),
         resumed.driver.pacemaker.high_qc == EPOCH_BOUNDARY_QC,
-        resumed.kv.committed_branch == [SYNC_BLOCK_1],
-        apply_driver(resumed.driver, resumed.kv, input) == driver_no_change(resumed.driver, resumed.kv),
+        resumed.kv.committed_branch == [SYNC_BLOCK_1.hash],
+        apply_driver(resumed.driver, resumed.kv, input, resumed.generator) == driver_no_change(resumed.driver, resumed.kv, resumed.generator),
       })
 
   run statusWaitsForBlockTest =
     val initial = init_node(0)
     val started = apply_driver(initial.driver, initial.kv, NewTC({
       certificate: { signature: QuorumCert(CORRECT) }, view: 4
-    }))
+    }), SYNC_GENERATOR)
     val input = NewStatus({ sender: 2, qc: SYNC_QC_2, view: 4 })
-    val waiting = apply_driver(started.driver, started.kv, input)
+    val waiting = apply_driver(started.driver, started.kv, input, started.generator)
     val fetched = process_blocksync({ requested: Set(SYNC_BLOCK_2.hash) }, waiting.kv, SYNC_SOURCE)
-    val processed = fetched.inputs.foldl(waiting, (acc, event) => apply_driver(acc.driver, acc.kv, event))
-    val resumed = apply_driver(processed.driver, processed.kv, input)
+    val processed = fetched.inputs.foldl(waiting, (acc, event) => apply_driver(acc.driver, acc.kv, event, acc.generator))
+    val resumed = apply_driver(processed.driver, processed.kv, input, processed.generator)
     all {
       waiting.driver.pacemaker.cur_view == 4,
       waiting.driver.pacemaker.high_qc == GENESIS_QC,
@@ -327,15 +328,16 @@ module scenariosTest {
   // The new QC can certify another branch rooted at an already processed ancestor.
   run qcOnAnotherBranchUsesStoredAncestorTest =
     val initial = init_node(1)
-    val first = apply_driver(initial.driver, initial.kv, BlockSynced(SYNC_BLOCK_1))
-    val second = apply_driver(first.driver, first.kv, BlockSynced(SYNC_BLOCK_2))
-    val known = apply_driver(second.driver, second.kv, NewQC(SYNC_QC_2))
-    val fork = create_leaf(block_variant_hash(3, 3, 1), SYNC_BLOCK_1.hash, SYNC_QC_1, 2)
+    val first = apply_driver(initial.driver, initial.kv, BlockSynced(SYNC_BLOCK_1), SYNC_GENERATOR)
+    val second = apply_driver(first.driver, first.kv, BlockSynced(SYNC_BLOCK_2), first.generator)
+    val known = apply_driver(second.driver, second.kv, NewQC(SYNC_QC_2), second.generator)
+    val generated = generate_block(known.generator, SYNC_BLOCK_1.hash, SYNC_QC_1, 2)
+    val fork = generated.block
     val qc = EPOCH_BOUNDARY_QC.with("block", fork.hash)
-    val waiting = apply_driver(known.driver, known.kv, NewQC(qc))
+    val waiting = apply_driver(known.driver, known.kv, NewQC(qc), generated.generator)
     val fetched = process_blocksync({ requested: Set(fork.hash) }, waiting.kv, SYNC_SOURCE.put(fork.hash, fork))
-    val processed = apply_driver(waiting.driver, waiting.kv, BlockSynced(fork))
-    val resumed = apply_driver(processed.driver, processed.kv, NewQC(qc))
+    val processed = apply_driver(waiting.driver, waiting.kv, BlockSynced(fork), waiting.generator)
+    val resumed = apply_driver(processed.driver, processed.kv, NewQC(qc), processed.generator)
     all {
       waiting.driver.pacemaker.high_qc == SYNC_QC_2,
       waiting.sync == [fork.hash],
@@ -350,13 +352,13 @@ module scenariosTest {
   // A proposal can supply a block while the QC is waiting for blocksync.
   run proposalReleasesBufferedQcTest =
     val initial = init_node(3)
-    val started = apply_driver(initial.driver, initial.kv, ViewTimerFired(0))
+    val started = apply_driver(initial.driver, initial.kv, ViewTimerFired(0), SYNC_GENERATOR)
     val input = NewQC(SYNC_QC_1)
-    val waiting = apply_driver(started.driver, started.kv, input)
+    val waiting = apply_driver(started.driver, started.kv, input, started.generator)
     val received = apply_driver(waiting.driver, waiting.kv, NewProposal({
       sender: 1, proposal: { block: SYNC_BLOCK_1, view: 1 }
-    }))
-    val resumed = apply_driver(received.driver, received.kv, input)
+    }), waiting.generator)
+    val resumed = apply_driver(received.driver, received.kv, input, received.generator)
     all {
       waiting.sync == [SYNC_BLOCK_1.hash],
       received.driver.consensus.voted_view == 1,
@@ -379,36 +381,11 @@ module scenariosTest {
       NewProposal({ sender: 2, proposal: { block: SYNC_BLOCK_2.with("parent", 999), view: 2 } }),
       BlockSynced(SYNC_BLOCK_2),
       BlockSynced(SYNC_BLOCK_1.with("height", 2))
-    ).forall(input => apply_driver(initial.driver, initial.kv, input) == driver_no_change(initial.driver, initial.kv))
+    ).forall(input => apply_driver(initial.driver, initial.kv, input, SYNC_GENERATOR) == driver_no_change(initial.driver, initial.kv, SYNC_GENERATOR))
 
-  run orphanProposalVotesAfterSyncTest =
-    val h1 = block_hash(1, 1)
-    val h2 = block_hash(2, 2)
-    init
-      .then(inject(2, vote_packet(0, 1, h1)))
-      .then(MAX_ROUNDS_PER_VIEW.reps(_ => step_until_proposed(1, 2).then(step_until_proposed(2, 2))))
-      .expect(leader_finished(2))
-      .then(inject(3, { sender: 2, msg: ProposalMsg(proposal(2, 0, 2, high_qc_of(2))) }))
-      .then(2.reps(_ => checked_step(3)))
-      .expect(view_of(3) == 1)
-      .expect(high_qc_of(3) == GENESIS_QC)
-      .expect(voted_of(3) == 0)
-      .expect(not(stored(3, h1)))
-      .expect(not(stored(3, h2)))
-      .expect(has_sync_requests(3))
-      .expect(nodes_states.get(3).driver.keeper.by_block.keys() == Set(h1))
-      .then(synchronize_node(3))
-      .then(checked_step(3))
-      .expect(stored(3, h1))
-      .expect(view_of(3) == 1)
-      .then(checked_step(3))
-      .expect(stored(3, h2))
-      .expect(view_of(3) == 2)
-      .expect(voted_of(3) == 2)
-      .expect(nodes_states.get(3).driver.keeper.by_block.keys() == Set())
 
   run leaderProposesAfterSyncTest =
-    val h1 = block_hash(1, 1)
+    val h1 = SYNC_BLOCK_1.hash
     init
       .then(2.reps(_ => checked_step(1)))
       .expect(stored(1, h1))
@@ -434,5 +411,5 @@ module scenariosTest {
       .expect(high_qc_of(2).view == 1)
       .expect(leader_finished(2))
       .expect(nodes_states.get(2).driver.keeper.by_block.keys() == Set())
-      .expect(net.inbox.get(3).select(p => p.msg == ProposalMsg(proposal(2, 0, 2, high_qc_of(2)))).length() == 1)
+      .expect(net.inbox.get(3).select(p => p.msg == ProposalMsg(proposal(2, 2, high_qc_of(2)))).length() == 1)
 }

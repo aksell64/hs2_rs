@@ -448,7 +448,7 @@ pub fn conflicting_proposal_proxy<CS: ClockSource>(
     mut record_attack: impl FnMut(TestDigest, TestDigest) + 'static,
 ) -> ByzantineProxy<'static, CS> {
     let mut sent_attack = false;
-    ByzantineProxy::new(
+    ByzantineProxy::<CS>::new(
         "conflicting_proposal",
         |_| true,
         move |ctx, input| {

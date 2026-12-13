@@ -16,12 +16,14 @@ Status: success: `safety_inv` holds, `direct_link_mattered_witness` in 0 of 300 
 ```diff
 --- driver.qnt
        | Propose(proposal) =>
-         val result = driver_no_change(proposed.driver, kv)
+         val result = driver_no_change(proposed.driver, kv, proposed.generator)
 -        add_net_msg(All, ProposalMsg(proposal), result)
 +        if (is_byzantine(d.pacemaker.id))
-+          val other = proposal.with("block", proposal.block.with("hash", block_variant_hash(proposal.view, d.pacemaker.id, 1)))
++          val generated = generate_block(result.generator, proposal.block.parent, proposal.block.justify, proposal.block.height)
++          val other = proposal.with("block", generated.block)
 +          val consensus = result.driver.consensus
-+          val counted = result.with("driver", result.driver.with("consensus", consensus.with("deviations", consensus.deviations + 1)))
++          val counted = result.with("generator", generated.generator)
++            .with("driver", result.driver.with("consensus", consensus.with("deviations", consensus.deviations + 1)))
 +          0.to(committee_size - 1).fold(counted, (r, n) =>
 +            val first = if (n % 2 == 0) proposal else other
 +            val second = if (n % 2 == 0) other else proposal
@@ -30,13 +32,13 @@ Status: success: `safety_inv` holds, `direct_link_mattered_witness` in 0 of 300 
 +          add_net_msg(All, ProposalMsg(proposal), result)
 
 --- consensus.qnt
--if (b_prime.parent == b.hash
--                and new_block.justify.view
-+if (new_block.justify.view
+-  if (b_prime.parent == b.hash
+-  and new_block.justify.view == b_prime.justify.view + 1
++  if (new_block.justify.view == b_prime.justify.view + 1
 
 --- consensus.qnt
--commit_up_to(locked, b, kv)
-+commit_up_to(locked.with("deviations", locked.deviations + (if (b_prime.parent != b.hash) 1 else 0)), b, kv)
+-commit_up_to(locked, b, kv, generator)
++commit_up_to(locked.with("deviations", locked.deviations + (if (b_prime.parent != b.hash) 1 else 0)), b, kv, generator)
 
 --- main.qnt
 +  val direct_link_mattered_witness = CORRECT.exists(id => nodes_states.get(id).driver.consensus.deviations > 0)

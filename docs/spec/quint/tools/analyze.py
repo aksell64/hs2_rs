@@ -14,6 +14,10 @@ def num(v):
     return int(v['#bigint'])
 
 
+def committed_hashes(kv):
+    return [num(item.get('hash', item)) for item in kv['committed_branch']]
+
+
 def is_unit(v):
     return isinstance(v, dict) and v.get('#tup') == []
 
@@ -192,7 +196,7 @@ def summary(states):
     lines.append('End of trace: view ' + ' / '.join(fmt(last[i]['driver']['pacemaker']['cur_view']) for i in sorted(last)) + '.')
     lines.append('')
     for i in sorted(last):
-        chain = [fmt(b['hash']) for b in last[i]['kv']['committed_branch']]
+        chain = [str(h) for h in committed_hashes(last[i]['kv'])]
         lines.append(f'- node {i}, committed {len(chain)}: ' + (', '.join(chain) if chain else '—'))
     lines.append('')
     return lines
