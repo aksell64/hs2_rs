@@ -7,7 +7,7 @@ use hotstuff_consensus::mocks::mempool::TestMempool;
 use hotstuff_consensus::mocks::scheme::{TestCommand, TestDigest, TestScheme};
 use hotstuff_consensus::mocks::timeouts::FixedPolicy;
 use hotstuff_consensus::protocol::leaders::RoundRobin;
-use hotstuff_consensus::sm::{Effects, NodeState};
+use hotstuff_consensus::executor::{Effects, Executor};
 use hotstuff_consensus::storage::ReadStorage;
 use hotstuff_consensus::storage::kv_storage::KVStorage;
 use hotstuff_consensus::timer::queue::TimerQueue;
@@ -46,7 +46,7 @@ pub struct NetworkPacket {
 pub type NodeStorage = KVStorage<MemoryKV<Vec<u8>, Vec<u8>>>;
 
 pub type Replica<CS, S = TestScheme, C = TestCommand, M = TestMempool> =
-    NodeState<S, C, NodeStorage, M, FixedPolicy<<CS as ClockSource>::Clock>, CS, RoundRobin>;
+    Executor<S, C, NodeStorage, M, FixedPolicy<<CS as ClockSource>::Clock>, CS, RoundRobin>;
 
 pub type NodeEffects<CS, S = TestScheme, C = TestCommand> =
     Effects<S, C, <CS as ClockSource>::Clock>;

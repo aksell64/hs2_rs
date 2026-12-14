@@ -9,8 +9,8 @@ use hotstuff_consensus::mocks::genesis::genesis_config;
 use hotstuff_consensus::mocks::kv::MemoryKV;
 use hotstuff_consensus::mocks::mempool::IncrementalMempool;
 use hotstuff_consensus::mocks::scheme::{IncrementalScheme, TestCommand, TestDigest, digest};
-use hotstuff_consensus::protocol::driver::DriverInput;
-use hotstuff_consensus::sm::NodeState;
+use hotstuff_consensus::protocol::sm::StateMachineInput;
+use hotstuff_consensus::executor::Executor;
 use hotstuff_consensus::storage::ReadStorage;
 use hotstuff_consensus::storage::kv_storage::KVStorage;
 use hotstuff_consensus::timer::service::TimerEvent;
@@ -114,7 +114,7 @@ impl Adapter {
             .timeouts(1, 1)
             .crashed(self.faulty.iter().map(|id| (*id).into()))
             .build_with(|id, clock, timeouts, leaders| {
-                let (node, _) = NodeState::new(
+                let (node, _) = Executor::new(
                     self.notary(id.node_id),
                     KVStorage::new(MemoryKV::new()),
                     self.mempool.for_node(),
@@ -221,7 +221,7 @@ impl Adapter {
             .sim_mut()
             .replica_mut(ReplicaID::from(node_id))
             .with_context(|| format!("failed to find node {node_id:?}"))?;
-        node.add_input_to_queue(DriverInput::ViewTimerFired(view));
+        node.add_input_to_queue(StateMachineInput::ViewTimerFired(view));
         Ok(())
     }
 
@@ -239,7 +239,7 @@ impl Adapter {
             .sim_mut()
             .replica_mut(ReplicaID::from(node_id))
             .with_context(|| format!("failed to find node {node_id:?}"))?;
-        node.add_input_to_queue(DriverInput::LockTimerFired(view));
+        node.add_input_to_queue(StateMachineInput::LockTimerFired(view));
         Ok(())
     }
 
@@ -283,7 +283,7 @@ impl Adapter {
                     .map_err(|err| {
                         anyhow!("failed to decode synced block for {node_id:?}: {err}")
                     })?;
-                inputs.push(DriverInput::BlockSynced(block));
+                inputs.push(StateMachineInput::BlockSynced(block));
             }
             completed.push(hash);
         }

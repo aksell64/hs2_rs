@@ -9,7 +9,7 @@ use hotstuff_consensus::mocks::mempool::TestMempool;
 use hotstuff_consensus::mocks::scheme::{TestCommand, TestScheme};
 use hotstuff_consensus::mocks::timeouts::FixedPolicy;
 use hotstuff_consensus::protocol::leaders::RoundRobin;
-use hotstuff_consensus::sm::NodeState;
+use hotstuff_consensus::executor::Executor;
 use hotstuff_consensus::storage::ReadStorage;
 use hotstuff_consensus::storage::kv_storage::KVStorage;
 use hotstuff_consensus::types::View;
@@ -143,7 +143,7 @@ impl Setup {
 
     pub fn build(&self) -> Result<Sim> {
         self.build_with(|id, clock, timeouts, leaders| {
-            let (replica, _) = NodeState::new(
+            let (replica, _) = Executor::new(
                 Notary::new(Arc::new(TestScheme {
                     n: self.n,
                     id: Some(id.node_id),

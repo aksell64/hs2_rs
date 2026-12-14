@@ -1,6 +1,6 @@
 module network {
   import types.* from "./types"
-  import driver.* from "./driver"
+  import sm.* from "./sm"
   import effects.* from "./effects"
 
   type Packet = {

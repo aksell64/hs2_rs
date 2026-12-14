@@ -1,10 +1,10 @@
 module invariants {
   import types.* from "./types"
   import storage.* from "./storage"
-  import driver.* from "./driver"
+  import sm.* from "./sm"
   import network.* from "./network"
   import pacemaker.* from "./pacemaker"
-  import state_machine.* from "./sm"
+  import executor.* from "./executor"
 
   type StateSnapshot = {
     locked_view: View,
@@ -13,31 +13,31 @@ module invariants {
     exec_height: Height,
   }
 
-  pure def prev_state_of(state: NodeState): StateSnapshot = {
-    locked_view: state.driver.consensus.qc_lock.view,
-    voted_view: state.driver.consensus.voted_view,
-    high_qc_view: state.driver.pacemaker.get_high_qc().view,
-    exec_height: state.driver.consensus.exec_height,
+  pure def prev_state_of(state: Executor): StateSnapshot = {
+    locked_view: state.sm.consensus.qc_lock.view,
+    voted_view: state.sm.consensus.voted_view,
+    high_qc_view: state.sm.pacemaker.get_high_qc().view,
+    exec_height: state.sm.consensus.exec_height,
   }
 
-  pure def prev_states_of(states: NodeID -> NodeState): NodeID -> StateSnapshot =
+  pure def prev_states_of(states: NodeID -> Executor): NodeID -> StateSnapshot =
     states.keys().mapBy(id => prev_state_of(states.get(id)))
 
-  pure def monotony_of_lock(cur_state: NodeState, prev_state: StateSnapshot): bool =
-    cur_state.driver.consensus.qc_lock.view >= prev_state.locked_view
+  pure def monotony_of_lock(cur_state: Executor, prev_state: StateSnapshot): bool =
+    cur_state.sm.consensus.qc_lock.view >= prev_state.locked_view
 
-  pure def monotony_of_voted_view(cur_state: NodeState, prev_state: StateSnapshot): bool =
-    cur_state.driver.consensus.voted_view >= prev_state.voted_view
+  pure def monotony_of_voted_view(cur_state: Executor, prev_state: StateSnapshot): bool =
+    cur_state.sm.consensus.voted_view >= prev_state.voted_view
 
-  pure def monotony_of_high_qc(cur_state: NodeState, prev_state: StateSnapshot): bool =
-    cur_state.driver.pacemaker.get_high_qc().view >= prev_state.high_qc_view
+  pure def monotony_of_high_qc(cur_state: Executor, prev_state: StateSnapshot): bool =
+    cur_state.sm.pacemaker.get_high_qc().view >= prev_state.high_qc_view
 
-  pure def monotony_of_executed_blocks(cur_state: NodeState, prev_state: StateSnapshot): bool =
-    cur_state.driver.consensus.exec_height >= prev_state.exec_height
+  pure def monotony_of_executed_blocks(cur_state: Executor, prev_state: StateSnapshot): bool =
+    cur_state.sm.consensus.exec_height >= prev_state.exec_height
 
-  pure def block_dependencies_ready(state: NodeState): bool =
+  pure def block_dependencies_ready(state: Executor): bool =
     val blocks = state.kv.block_by_hash
-    blocks.keys().contains(state.driver.pacemaker.get_high_qc().block) and
+    blocks.keys().contains(state.sm.pacemaker.get_high_qc().block) and
       blocks.keys().forall(hash =>
         val block = blocks.get(hash)
         if (block.height == 0) true
@@ -53,18 +53,18 @@ module invariants {
     val blocks = if (c.keys().contains(qc.view)) c.get(qc.view) else Set()
     c.put(qc.view, blocks.union(Set(qc.block)))
 
-  pure def qcs_of(state: NodeState): Set[CertifiedBlock] =
+  pure def qcs_of(state: Executor): Set[CertifiedBlock] =
     val blocks = state.kv.block_by_hash
-    Set(state.driver.pacemaker.get_high_qc(), state.driver.consensus.qc_lock)
+    Set(state.sm.pacemaker.get_high_qc(), state.sm.consensus.qc_lock)
       .union(blocks.keys().map(h => blocks.get(h).justify))
 
-  pure def record_qcs_of(c: QCViewCollector, state: NodeState): QCViewCollector =
+  pure def record_qcs_of(c: QCViewCollector, state: Executor): QCViewCollector =
     qcs_of(state).fold(c, (acc, qc) => record_qc(acc, qc))
 
   pure def once_qc_in_view(c: QCViewCollector): bool =
     c.keys().forall(v => c.get(v).size() <= 1)
 
-  pure def all_blocks(nodes: NodeID -> NodeState): Hash -> Block =
+  pure def all_blocks(nodes: NodeID -> Executor): Hash -> Block =
     nodes.keys().fold(Map(), (acc, id) =>
       val kv = nodes.get(id).kv.block_by_hash
       kv.keys().fold(acc, (m, h) => m.put(h, kv.get(h))))
@@ -99,7 +99,7 @@ module invariants {
   pure def is_prefix(a: List[Hash], b: List[Hash]): bool =
     a.length() <= b.length() and a.indices().forall(i => a[i] == b[i])
 
-  pure def agreement(nodes: NodeID -> NodeState): bool =
+  pure def agreement(nodes: NodeID -> Executor): bool =
     nodes.keys().forall(i => nodes.keys().forall(j =>
       val ci = nodes.get(i).kv.committed_branch
       val cj = nodes.get(j).kv.committed_branch

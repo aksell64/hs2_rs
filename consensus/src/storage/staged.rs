@@ -1,4 +1,4 @@
-use crate::protocol::driver::DriverInput;
+use crate::protocol::sm::StateMachineInput;
 use crate::storage::{KVError, LastEffects, ReadStorage, Storage, WriteStorage};
 use crate::types::View;
 use crate::types::block::{Block, Command};
@@ -31,8 +31,8 @@ pub struct StagedStorage<'a, S: Scheme, C: Command, DB: Storage<S, C>> {
     wishes: HashSet<View>,
     relayed_tc: HashSet<View>,
     next_input_id: Option<u64>,
-    inputs_by_view: BTreeMap<(View, u64), DriverInput<S, C>>,
-    inputs_by_block: HashMap<S::Digest, BTreeMap<u64, DriverInput<S, C>>>,
+    inputs_by_view: BTreeMap<(View, u64), StateMachineInput<S, C>>,
+    inputs_by_block: HashMap<S::Digest, BTreeMap<u64, StateMachineInput<S, C>>>,
     cleared_input_views: Option<View>,
     cleared_input_blocks: HashSet<S::Digest>,
 }
@@ -278,7 +278,7 @@ impl<S: Scheme, C: Command, DB: Storage<S, C>> ReadStorage<S, C> for StagedStora
     fn get_inputs_up_to_view(
         &self,
         view: View,
-    ) -> Result<Vec<(View, u64, DriverInput<S, C>)>, KVError> {
+    ) -> Result<Vec<(View, u64, StateMachineInput<S, C>)>, KVError> {
         let mut inputs = if self
             .cleared_input_views
             .is_some_and(|cleared| view <= cleared)
@@ -309,7 +309,7 @@ impl<S: Scheme, C: Command, DB: Storage<S, C>> ReadStorage<S, C> for StagedStora
     fn get_inputs_for_block(
         &self,
         hash: S::Digest,
-    ) -> Result<Vec<(u64, DriverInput<S, C>)>, KVError> {
+    ) -> Result<Vec<(u64, StateMachineInput<S, C>)>, KVError> {
         let mut inputs: BTreeMap<_, _> = if self.cleared_input_blocks.contains(&hash) {
             BTreeMap::new()
         } else {
@@ -459,7 +459,7 @@ impl<S: Scheme, C: Command, DB: Storage<S, C>> WriteStorage<S, C> for StagedStor
         &mut self,
         view: View,
         id: u64,
-        input: &DriverInput<S, C>,
+        input: &StateMachineInput<S, C>,
     ) -> Result<(), KVError> {
         self.batch.insert_input_for_view(view, id, input)?;
         self.inputs_by_view.insert((view, id), input.clone());
@@ -470,7 +470,7 @@ impl<S: Scheme, C: Command, DB: Storage<S, C>> WriteStorage<S, C> for StagedStor
         &mut self,
         hash: S::Digest,
         id: u64,
-        input: &DriverInput<S, C>,
+        input: &StateMachineInput<S, C>,
     ) -> Result<(), KVError> {
         self.batch.insert_input_for_block(hash, id, input)?;
         self.inputs_by_block

@@ -9,7 +9,7 @@ use hotstuff_consensus::protocol::collector::{Collector, CollectorInput, Collect
 use hotstuff_consensus::protocol::consensus::{
     Consensus, ConsensusInput, ConsensusOutput, ConsensusResult,
 };
-use hotstuff_consensus::protocol::driver::Driver;
+use hotstuff_consensus::protocol::sm::StateMachine;
 use hotstuff_consensus::protocol::effects::{Effect, send_to};
 use hotstuff_consensus::protocol::leaders::{LeaderPolicy, RoundRobin};
 use hotstuff_consensus::protocol::pacemaker::{
@@ -47,17 +47,17 @@ pub fn nonconsecutive_commit_proxy<CS: ClockSource + Clone>(
     source: CS,
     policy: FixedPolicy<CS::Clock>,
 ) -> ByzantineProxy<'static, CS> {
-    let mut driver = None;
+    let mut sm = None;
 
     ByzantineProxy::new(
         "nonconsecutive_commit",
         |_| true,
         move |ctx, input| {
-            let driver = driver.get_or_insert_with(|| {
+            let sm = sm.get_or_insert_with(|| {
                 let id = ctx.id();
                 let n = ctx.state().committee_size();
                 let notary = Notary::new(Arc::new(TestScheme { n, id: Some(id) }));
-                Driver::with_components(
+                StateMachine::with_components(
                     notary.clone(),
                     NonconsecutiveCommitConsensus::new(notary.clone()),
                     Pacemaker::new(
@@ -73,7 +73,7 @@ pub fn nonconsecutive_commit_proxy<CS: ClockSource + Clone>(
                     Collector::new(notary),
                 )
             });
-            ctx.force_apply(input, driver)
+            ctx.force_apply(input, sm)
         },
     )
 }
@@ -133,17 +133,17 @@ pub fn unlimited_votes_proxy<CS: ClockSource + Clone>(
     source: CS,
     policy: FixedPolicy<CS::Clock>,
 ) -> ByzantineProxy<'static, CS> {
-    let mut driver = None;
+    let mut sm = None;
 
     ByzantineProxy::new(
         "unlimited_votes",
         |_| true,
         move |ctx, input| {
-            let driver = driver.get_or_insert_with(|| {
+            let sm = sm.get_or_insert_with(|| {
                 let id = ctx.id();
                 let n = ctx.state().committee_size();
                 let notary = Notary::new(Arc::new(TestScheme { n, id: Some(id) }));
-                Driver::with_components(
+                StateMachine::with_components(
                     notary.clone(),
                     UnlimitedVotesConsensus::new(notary.clone()),
                     Pacemaker::new(
@@ -159,7 +159,7 @@ pub fn unlimited_votes_proxy<CS: ClockSource + Clone>(
                     Collector::new(notary),
                 )
             });
-            ctx.force_apply(input, driver)
+            ctx.force_apply(input, sm)
         },
     )
 }
@@ -215,17 +215,17 @@ pub fn unlimited_votes_and_qcs_proxy<CS: ClockSource + Clone>(
     source: CS,
     policy: FixedPolicy<CS::Clock>,
 ) -> ByzantineProxy<'static, CS> {
-    let mut driver = None;
+    let mut sm = None;
 
     ByzantineProxy::new(
         "unlimited_votes_and_qcs",
         |_| true,
         move |ctx, input| {
-            let driver = driver.get_or_insert_with(|| {
+            let sm = sm.get_or_insert_with(|| {
                 let id = ctx.id();
                 let n = ctx.state().committee_size();
                 let notary = Notary::new(Arc::new(TestScheme { n, id: Some(id) }));
-                Driver::with_components(
+                StateMachine::with_components(
                     notary.clone(),
                     UnlimitedVotesConsensus::new(notary.clone()),
                     Pacemaker::new(
@@ -241,7 +241,7 @@ pub fn unlimited_votes_and_qcs_proxy<CS: ClockSource + Clone>(
                     UnlimitedQCsCollector::new(notary),
                 )
             });
-            ctx.force_apply(input, driver)
+            ctx.force_apply(input, sm)
         },
     )
 }
@@ -340,17 +340,17 @@ pub fn tail_fork_proxy<CS: ClockSource + Clone>(
     source: CS,
     policy: FixedPolicy<CS::Clock>,
 ) -> ByzantineProxy<'static, CS> {
-    let mut driver = None;
+    let mut sm = None;
 
     ByzantineProxy::new(
         "tail_fork",
         |_| true,
         move |ctx, input| {
-            let driver = driver.get_or_insert_with(|| {
+            let sm = sm.get_or_insert_with(|| {
                 let id = ctx.id();
                 let n = ctx.state().committee_size();
                 let notary = Notary::new(Arc::new(TestScheme { n, id: Some(id) }));
-                Driver::with_components(
+                StateMachine::with_components(
                     notary.clone(),
                     TailForkConsensus::new(notary.clone()),
                     Pacemaker::new(
@@ -366,7 +366,7 @@ pub fn tail_fork_proxy<CS: ClockSource + Clone>(
                     Collector::new(notary),
                 )
             });
-            ctx.force_apply(input, driver)
+            ctx.force_apply(input, sm)
         },
     )
 }
@@ -522,17 +522,17 @@ pub fn non_monotonic_proxy<CS: ClockSource + Clone>(
     source: CS,
     policy: FixedPolicy<CS::Clock>,
 ) -> ByzantineProxy<'static, CS> {
-    let mut driver = None;
+    let mut sm = None;
 
     ByzantineProxy::new(
         "non_monotonic_votes",
         |_| true,
         move |ctx, input| {
-            let driver = driver.get_or_insert_with(|| {
+            let sm = sm.get_or_insert_with(|| {
                 let id = ctx.id();
                 let n = ctx.state().committee_size();
                 let notary = Notary::new(Arc::new(TestScheme { n, id: Some(id) }));
-                Driver::with_components(
+                StateMachine::with_components(
                     notary.clone(),
                     NonMonotonicConsensus::new(notary.clone()),
                     Pacemaker::new(
@@ -548,7 +548,7 @@ pub fn non_monotonic_proxy<CS: ClockSource + Clone>(
                     Collector::new(notary),
                 )
             });
-            ctx.force_apply(input, driver)
+            ctx.force_apply(input, sm)
         },
     )
 }
@@ -606,17 +606,17 @@ pub fn no_lock_timer_proxy<CS: ClockSource + Clone>(
     source: CS,
     policy: FixedPolicy<CS::Clock>,
 ) -> ByzantineProxy<'static, CS> {
-    let mut driver = None;
+    let mut sm = None;
 
     ByzantineProxy::new(
         "no_lock_timer",
         |_| true,
         move |ctx, input| {
-            let driver = driver.get_or_insert_with(|| {
+            let sm = sm.get_or_insert_with(|| {
                 let id = ctx.id();
                 let n = ctx.state().committee_size();
                 let notary = Notary::new(Arc::new(TestScheme { n, id: Some(id) }));
-                Driver::with_components(
+                StateMachine::with_components(
                     notary.clone(),
                     Consensus::new(notary.clone()),
                     NoLockTimerPacemaker::new(
@@ -631,7 +631,7 @@ pub fn no_lock_timer_proxy<CS: ClockSource + Clone>(
                     Collector::new(notary),
                 )
             });
-            ctx.force_apply(input, driver)
+            ctx.force_apply(input, sm)
         },
     )
 }

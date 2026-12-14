@@ -26,7 +26,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Debug, PartialEq, Deserialize)]
 pub struct Spec {
-    nodes_states: BTreeMap<u32, SpecNode>,
+    nodes_states: BTreeMap<u32, SpecExecutor>,
     net: SpecNet,
     block_generator: SpecBlockGenerator,
     blocksyncs: BTreeMap<u32, SpecBlockSync>,
@@ -45,8 +45,8 @@ pub struct SpecBlockSync {
 }
 
 #[derive(Debug, PartialEq, Deserialize)]
-pub struct SpecNode {
-    driver: SpecDriver,
+pub struct SpecExecutor {
+    sm: SpecStateMachine,
     kv: SpecKv,
     view_timers: BTreeSet<View>,
     #[serde(with = "As::<de::Option::<_>>")]
@@ -54,7 +54,7 @@ pub struct SpecNode {
 }
 
 #[derive(Debug, PartialEq, Deserialize)]
-pub struct SpecDriver {
+pub struct SpecStateMachine {
     consensus: SpecConsensus,
     pacemaker: SpecPacemaker,
 }
@@ -210,7 +210,7 @@ fn project_node(
     adapter: &Adapter,
     id: ReplicaID,
     node: &Replica<VirtualClock, IncrementalScheme, TestCommand, IncrementalMempool>,
-) -> Result<SpecNode> {
+) -> Result<SpecExecutor> {
     let db = read(node);
     let mut block_by_hash = BTreeMap::new();
     for known in adapter.known_blocks() {
@@ -225,8 +225,8 @@ fn project_node(
         .state()
         .timers(id)
         .with_context(|| format!("timers are missing for {id:?}"))?;
-    Ok(SpecNode {
-        driver: SpecDriver {
+    Ok(SpecExecutor {
+        sm: SpecStateMachine {
             consensus: SpecConsensus {
                 qc_lock: project_qc(adapter, &db.get_locked_qc()?)?,
                 voted_view: db.get_voted_view()?,

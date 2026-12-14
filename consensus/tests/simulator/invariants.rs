@@ -56,7 +56,7 @@ pub fn proposal_rejected<CS: ClockSource, S: Scheme, C: Command, M: Mempool<C>>(
                 storage.get_cur_view()? == view,
                 "{id:?} is not in proposal view {view}"
             );
-            // A structurally valid but rejected proposal is stored by the driver. Its presence
+            // A structurally valid but rejected proposal is stored by the state machine. Its presence
             // proves that the vote rule was reached, rather than an earlier validation rejecting it.
             ensure!(
                 storage.get_block_by_hash(&proposal)?.is_some(),

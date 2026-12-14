@@ -73,7 +73,7 @@ and *"here is a verified block that connects to my chain"*. Peer selection, retr
 certificates are internal to blocksync.
 
 ```
- consensus state machine (sm + driver)              blocksync
+ consensus (executor + sm)               blocksync
  ─────────────────────────────────────              ─────────
  NewProposal(b), parent of b not in storage
    └─▶ out: MissingBlock(b.parent)      ──────────▶  process missing block
@@ -82,7 +82,7 @@ certificates are internal to blocksync.
         (pushed to the front of the node queue)      p_1 = the requested block
 ```
 
-### Output: `SmOutput.MissingBlock(Hash)` — `sm.qnt`
+### Output: `SmOutput.MissingBlock(Hash)` — `executor.qnt`
 
 ```quint
 type SmOutput =
@@ -92,27 +92,27 @@ type SmOutput =
 
 `apply_state` emits `MissingBlock(parent)` when the input taken from the queue is a `NewProposal`
 whose parent is not in the node's storage (`check_missing_parent`). The proposal is not passed to the
-driver in that case.
+state machine in that case.
 
 Checking only the parent is enough: a block is stored only when its parent is already stored, so a
 stored parent implies that all ancestors are stored as well.
 
-### Input: `DriverInput.BlockSynced(Block)` — `driver.qnt`
+### Input: `StateMachineInput.BlockSynced(Block)` — `sm.qnt`
 
 ```quint
-type DriverInput =
+type StateMachineInput =
   ...
 | BlockSynced(Block)
 ```
 
-Blocksync delivers blocks as `BlockSynced` inputs. The intended handling in the driver is:
+Blocksync delivers blocks as `BlockSynced` inputs. The intended handling in the state machine is:
 
 1. `ProcessQC(b.justify)` — the QC inside the block may raise `high_qc`;
 2. store `b`;
 3. `update(b)` — advance the lock and commit;
 4. **no vote** — the view of a synced block is long gone.
 
-The handling is not implemented yet: the driver currently ignores `BlockSynced`.
+The handling is not implemented yet: the state machine currently ignores `BlockSynced`.
 
 ### Why hashes and not heights or views
 
@@ -135,7 +135,7 @@ internal strategy of blocksync, not part of the consensus interface.
 - each block's hash matches the hash it was requested or referenced by;
 - the delivered chain connects to the node's local storage.
 
-With this contract the driver never sees a block whose parent is unknown, and the invariant
+With this contract the state machine never sees a block whose parent is unknown, and the invariant
 "every stored block has all its ancestors stored" is preserved.
 
 ---

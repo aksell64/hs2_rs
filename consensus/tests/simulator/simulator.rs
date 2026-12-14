@@ -17,9 +17,9 @@ use hotstuff_consensus::mocks::genesis::genesis_config;
 use hotstuff_consensus::mocks::mempool::TestMempool;
 use hotstuff_consensus::mocks::scheme::{TestCommand, TestScheme};
 use hotstuff_consensus::mocks::timeouts::FixedPolicy;
-use hotstuff_consensus::protocol::driver::DriverInput;
+use hotstuff_consensus::protocol::sm::StateMachineInput;
 use hotstuff_consensus::protocol::leaders::RoundRobin;
-use hotstuff_consensus::sm::{Effects, NodeState};
+use hotstuff_consensus::executor::{Effects, Executor};
 use hotstuff_consensus::storage::ReadStorage;
 use hotstuff_consensus::timer::queue::TimerQueue;
 use hotstuff_consensus::timer::service::{TimerCommand, TimerEvent};
@@ -175,7 +175,7 @@ where
                         .map_err(|err| anyhow!("undecodable block: {err:?}"))?;
                     redundant +=
                         usize::from(traced && self.state.stores_block(replica_id, &block.hash));
-                    inputs.push(DriverInput::BlockSynced(block));
+                    inputs.push(StateMachineInput::BlockSynced(block));
                 }
                 synced = Some((inputs.len(), redundant));
                 (replica_id, inputs, label)
@@ -185,9 +185,9 @@ where
                 let input = match timer {
                     TimerEvent::ViewTimeout(view) => {
                         self.state.view_timeouts += 1;
-                        DriverInput::ViewTimerFired(view)
+                        StateMachineInput::ViewTimerFired(view)
                     }
-                    TimerEvent::LockTimeout(view) => DriverInput::LockTimerFired(view),
+                    TimerEvent::LockTimeout(view) => StateMachineInput::LockTimerFired(view),
                 };
                 (replica_id, vec![input], label)
             }
@@ -486,7 +486,7 @@ where
                 && !self.state.unstarted.contains_key(&replica_id),
             "{replica_id:?} is already present in the simulator"
         );
-        let (replica, effects) = NodeState::new(
+        let (replica, effects) = Executor::new(
             notary,
             storage,
             mempool,

@@ -1,7 +1,7 @@
 use crate::types::ReplicaID;
 use crate::viewer::{self, ViewerTrace};
 use hotstuff_consensus::mocks::scheme::TestDigest;
-use hotstuff_consensus::sm::Effects;
+use hotstuff_consensus::executor::Effects;
 use hotstuff_consensus::timer::service::TimerCommand;
 use hotstuff_consensus::types::EpochTimeouts;
 use hotstuff_consensus::types::View;

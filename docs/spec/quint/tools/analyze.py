@@ -76,6 +76,12 @@ def nodes_of(state):
     return {num(k): v for k, v in entries(nodes)}
 
 
+def state_machine_of(node):
+    if 'sm' in node:
+        return node['sm']
+    return node['state_machine'] if 'state_machine' in node else node['driver']
+
+
 def inbox_of(state):
     return {num(k): v for k, v in entries(var(state, 'net')['inbox'])}
 
@@ -122,11 +128,11 @@ def describe(prev, cur):
     p, c = pn[i], cn[i]
     pq, cq = p['queue'], c['queue']
     fired = [v for v in p['view_timers']['#set'] if v not in c['view_timers']['#set']]
-    if fired and p['driver'] == c['driver'] and cq[-1:] == [{'tag': 'ViewTimerFired', 'value': fired[0]}]:
+    if fired and state_machine_of(p) == state_machine_of(c) and cq[-1:] == [{'tag': 'ViewTimerFired', 'value': fired[0]}]:
         return f'node {i}: view_timer fired → `{fmt(cq[-1])}`'
     if p['lock_timer']['tag'] == 'Some' and c['lock_timer']['tag'] == 'None' and cq[-1:] == [{'tag': 'LockTimerFired', 'value': p['lock_timer']['value']}]:
         return f'node {i}: lock_timer fired → `{fmt(cq[-1])}`'
-    if cq[:len(pq)] == pq and len(cq) == len(pq) + 1 and p['driver'] == c['driver'] and faulty_sender(cq[-1], set(cn)):
+    if cq[:len(pq)] == pq and len(cq) == len(pq) + 1 and state_machine_of(p) == state_machine_of(c) and faulty_sender(cq[-1], set(cn)):
         return f'node {i}: faulty node delivered `{fmt(cq[-1])}`'
     old, new = pi.get(i, []), ci.get(i, [])
     index = received_index(cur, i, old, new)
@@ -153,8 +159,8 @@ def field(node, comp, name):
     if comp == 'node':
         return node.get(name)
     if comp == 'keeper':
-        return node['driver']['keeper'].get(name)
-    return node['driver'][comp].get(name)
+        return state_machine_of(node)['keeper'].get(name)
+    return state_machine_of(node)[comp].get(name)
 
 
 def cell(value, comp, name):
@@ -184,7 +190,7 @@ def summary(states):
         if prev_qcs is not None and qcs != prev_qcs:
             new = sorted(qcs - prev_qcs)
             events.append(f'| {n} | new QC: ' + ', '.join(f'QC(b{b}@v{v})' for v, b in new) + ' |')
-        execs = {i: num(x['driver']['consensus']['exec_height']) for i, x in nodes_of(s).items()}
+        execs = {i: num(state_machine_of(x)['consensus']['exec_height']) for i, x in nodes_of(s).items()}
         if prev_exec is not None and execs != prev_exec:
             events.append(f'| {n} | commit: exec_height ' + ' / '.join(str(execs[i]) for i in sorted(execs)) + ' |')
         prev_qcs, prev_exec = qcs, execs
@@ -193,7 +199,7 @@ def summary(states):
     else:
         lines += ['No new QCs or commits in this trace.', '']
     last = nodes_of(states[-1])
-    lines.append('End of trace: view ' + ' / '.join(fmt(last[i]['driver']['pacemaker']['cur_view']) for i in sorted(last)) + '.')
+    lines.append('End of trace: view ' + ' / '.join(fmt(state_machine_of(last[i])['pacemaker']['cur_view']) for i in sorted(last)) + '.')
     lines.append('')
     for i in sorted(last):
         chain = [str(h) for h in committed_hashes(last[i]['kv'])]

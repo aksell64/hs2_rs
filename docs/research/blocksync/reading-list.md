@@ -107,7 +107,7 @@ For a HotStuff-like protocol such as ours, the fastest way to a working design i
 
 1. **Skeleton — Malachite ValueSync** (approach C).
    Status `{base, top}`, request, response, retry with another peer on timeout, the response is fed into consensus
-   as a regular input. Fits our driver and `Replay`; their Quint model is a direct template for ours. **Read first.**
+   as a regular input. Fits our state machine and `Replay`; their Quint model is a direct template for ours. **Read first.**
 2. **Message format — Ethereum `ByRoot` and `ByRange`.**
    By hash — to fetch ancestors, by range — to catch up, with strict size limits.
 3. **HotStuff specifics — LibraBFT/Aptos.**

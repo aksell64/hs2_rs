@@ -129,7 +129,7 @@ module consensus {
   if (view != cur_view or view <= c.proposed_view)
   no_change(c, generator)
   else
-  // The driver adopts high_qc only after its block and ancestors are processed.
+  // The state machine adopts high_qc only after its block and ancestors are processed.
   val parent = kv.block_by_hash.get(high_qc.block)
   val new_block = generate_block(generator, parent.hash, high_qc, parent.height + 1)
   {

@@ -1,4 +1,4 @@
-use crate::protocol::driver::DriverInput;
+use crate::protocol::sm::StateMachineInput;
 use crate::protocol::pacemaker::Status;
 use crate::types::View;
 use crate::types::block::{Command, Proposal};
@@ -34,14 +34,14 @@ impl<S: Scheme, C: Command> Clone for Message<S, C> {
 }
 
 impl<S: Scheme, C: Command> Message<S, C> {
-    pub fn into_input(self, sender: NodeID) -> DriverInput<S, C> {
+    pub fn into_input(self, sender: NodeID) -> StateMachineInput<S, C> {
         match self {
-            Message::ProposalMsg(proposal) => DriverInput::NewProposal { sender, proposal },
-            Message::VoteMsg(signed_vote) => DriverInput::NewVote(signed_vote),
-            Message::WishMsg(signed_wish) => DriverInput::NewWish(signed_wish),
-            Message::StatusMsg { qc, view } => DriverInput::NewStatus(Status { sender, qc, view }),
-            Message::TCMsg(tc) => DriverInput::NewTC(tc),
-            Message::QCMsg(qc) => DriverInput::NewQC(qc),
+            Message::ProposalMsg(proposal) => StateMachineInput::NewProposal { sender, proposal },
+            Message::VoteMsg(signed_vote) => StateMachineInput::NewVote(signed_vote),
+            Message::WishMsg(signed_wish) => StateMachineInput::NewWish(signed_wish),
+            Message::StatusMsg { qc, view } => StateMachineInput::NewStatus(Status { sender, qc, view }),
+            Message::TCMsg(tc) => StateMachineInput::NewTC(tc),
+            Message::QCMsg(qc) => StateMachineInput::NewQC(qc),
         }
     }
 }

@@ -7,9 +7,9 @@ use anyhow::{Result, ensure};
 use hotstuff_consensus::mocks::kv::MemoryKV;
 use hotstuff_consensus::mocks::mempool::TestMempool;
 use hotstuff_consensus::mocks::scheme::{TestCommand, TestScheme};
-use hotstuff_consensus::protocol::driver::{Driver, DriverInput};
+use hotstuff_consensus::protocol::sm::{StateMachine, StateMachineInput};
 use hotstuff_consensus::protocol::traits;
-use hotstuff_consensus::sm::Effects;
+use hotstuff_consensus::executor::Effects;
 use hotstuff_consensus::storage::kv_storage::KVStorage;
 use hotstuff_consensus::types::block::Command;
 use hotstuff_consensus::types::clock::ClockSource;
@@ -343,7 +343,7 @@ where
     }
 }
 
-pub type Input<S = TestScheme, C = TestCommand> = DriverInput<S, C>;
+pub type Input<S = TestScheme, C = TestCommand> = StateMachineInput<S, C>;
 pub type Behavior<'a, CS, S = TestScheme, C = TestCommand, M = TestMempool> = Box<
     dyn FnMut(&mut ByzantineContext<'_, CS, S, C, M>, Input<S, C>) -> Result<NodeEffects<CS, S, C>>
         + 'a,
@@ -478,8 +478,8 @@ impl<'a, CS: ClockSource, S: Scheme, C: Command, M: Mempool<C>> ByzantineContext
     >(
         &mut self,
         input: Input<S, C>,
-        driver: &mut Driver<S, C, CO, PM, CL>,
+        sm: &mut StateMachine<S, C, CO, PM, CL>,
     ) -> Result<NodeEffects<CS, S, C>> {
-        Ok(self.replica.force_apply(input, driver)?)
+        Ok(self.replica.force_apply(input, sm)?)
     }
 }

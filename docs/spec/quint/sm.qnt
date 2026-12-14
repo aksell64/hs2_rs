@@ -1,99 +1,274 @@
-module state_machine {
+module sm {
   import types.* from "./types"
   import storage.* from "./storage"
   import consensus.* from "./consensus"
   import pacemaker.* from "./pacemaker"
   import collector.* from "./collector"
-  import driver.* from "./driver"
-  import network.* from "./network"
   import effects.* from "./effects"
+  import keeper.* from "./keeper"
 
-  type NodeState = {
-    node_id: NodeID,
-    driver: Driver,
-    kv: KVStorage,
-    queue: List[DriverInput],
-    view_timers: Set[View],
-    lock_timer: Option[View],
+  type StateMachineInput =
+  | NewProposal({ sender: NodeID, proposal: Proposal })
+  | NewVote({ sender: NodeID, vote: GenericVote })
+  | NewWish({ sender: NodeID, view: View })
+  | NewStatus({ sender: NodeID, qc: CertifiedBlock, view: View })
+  | NewTC(CertifiedView)
+  | NewQC(CertifiedBlock)
+  | ViewTimerFired(View)
+  | LockTimerFired(View)
+  | BlockSynced(Block)
+
+  type StateMachine = {
+    consensus: Consensus,
+    pacemaker: Pacemaker,
+    collector: Collector,
+    keeper: InputKeeper[StateMachineInput],
   }
 
-  type StepResult = {
-    state: NodeState,
-    net: Network,
+  type StateMachineResult = {
+    sm: StateMachine,
+    kv: KVStorage,
+    net: List[Envelope],
+    timers: List[TimerCommand],
+    replay: List[StateMachineInput],
     sync: List[Hash],
     generator: BlockGenerator,
   }
 
-  pure def packet_to_input(packet: Packet): DriverInput =
-    match packet.msg {
-      | ProposalMsg(proposal) => NewProposal({ sender: packet.sender, proposal: proposal })
-      | VoteMsg(vote) => NewVote({ sender: packet.sender, vote: vote })
-      | WishMsg(view) => NewWish({ sender: packet.sender, view: view })
-      | StatusMsg(status) => NewStatus({ sender: packet.sender, qc: status.qc, view: status.view })
-      | TCMsg(tc) => NewTC(tc)
-      | QCMsg(qc) => NewQC(qc)
+  pure def init_state_machine(id: NodeID, genesis: Block, genesis_qc: CertifiedBlock): StateMachine =
+    {
+      consensus: init_consensus(id, genesis, genesis_qc),
+      pacemaker: init_pacemaker(id, genesis_qc),
+      collector: init_collector,
+      keeper: init_keeper,
     }
 
-  pure def pop_from_network(state: NodeState, net: Network): { input: Option[DriverInput], net: Network } =
-    val inbox = if (net.inbox.keys().contains(state.node_id)) net.inbox.get(state.node_id) else []
-    if (inbox.length() == 0)
-      { input: None, net: net }
-    else
-      {
-        input: Some(packet_to_input(inbox.head())),
-        net: net.with("inbox", net.inbox.put(state.node_id, inbox.tail())),
-      }
-
-  pure def pop_from_network_by_index(
-    state: NodeState,
-    net: Network,
-    index: int
-  ): { input: Option[DriverInput], net: Network } =
-    val inbox = if (net.inbox.keys().contains(state.node_id)) net.inbox.get(state.node_id) else []
-    if (inbox.length() == 0)
-      { input: None, net: net }
-    else
-      val remaining = inbox.slice(0, index).concat(inbox.slice(index + 1, inbox.length()))
-      {
-        input: Some(packet_to_input(inbox.nth(index))),
-        net: net.with("inbox", net.inbox.put(state.node_id, remaining)),
-      }
-
-  pure def push_to_queue(state: NodeState, input: DriverInput): NodeState =
-    state.with("queue", state.queue.append(input))
-
-  pure def push_to_queue_front(state: NodeState, input: DriverInput): NodeState =
-    state.with("queue", [input].concat(state.queue))
-
-  pure def pop_from_queue(state: NodeState): { input: Option[DriverInput], state: NodeState } =
-    if (state.queue.length() == 0)
-      { input: None, state: state }
-    else
-      { input: Some(state.queue.head()), state: state.with("queue", state.queue.tail()) }
-
-  pure def apply_timer(state: NodeState, t: TimerCommand): NodeState =
-    match t {
-      | SetViewTimer(v) => state.with("view_timers", state.view_timers.union(Set(v)))
-      | SetLockTimer(v) => state.with("lock_timer", Some(v))
-      | ClearLockTimer(v) => if (state.lock_timer == Some(v)) state.with("lock_timer", None) else state
-      | ClearViewTimersBelow(v) => state.with("view_timers", state.view_timers.filter(w => w >= v))
+  pure def apply_state_machine(d: StateMachine, kv: KVStorage, input: StateMachineInput, generator: BlockGenerator): StateMachineResult =
+    match input {
+      | NewProposal(signed) => handle_proposal(d, kv, signed, generator)
+      | NewVote(signed) => on_vote(d, kv, signed, generator)
+      | NewWish(wish) => on_wish(d, kv, wish, generator)
+      | NewStatus(status) => handle_status(d, kv, status, generator)
+      | NewTC(tc) => on_timeout_certificate(d, kv, tc, generator)
+      | NewQC(qc) => handle_quorum_certificate(d, kv, qc, generator)
+      | ViewTimerFired(v) => on_view_timer_fired(d, kv, v, generator)
+      | LockTimerFired(v) => on_lock_timer_fired(d, kv, v, generator)
+      | BlockSynced(block) => handle_block_synced(d, kv, block, generator)
     }
 
-  pure def apply_state(state: NodeState, net: Network, generator: BlockGenerator): StepResult =
-    val popped = pop_from_queue(state)
-    match popped.input {
-      | Some(input) =>
-        val res = apply_driver(popped.state.driver, popped.state.kv, input, generator)
-        val updated = popped.state.with("driver", res.driver).with("kv", res.kv)
-        val replayed = res.replay.foldl(updated, push_to_queue_front)
-        val applied_state = res.timers.foldl(replayed, apply_timer)
-        val applied_network = res.net.foldl(net, (acc_net, env) => send(acc_net, state.node_id, env.to, env.msg))
-        {
-          state: applied_state,
-          net: applied_network,
-          sync: res.sync,
-          generator: res.generator,
+  pure def state_machine_no_change(d: StateMachine, kv: KVStorage, generator: BlockGenerator): StateMachineResult =
+    { sm: d, kv: kv, net: [], timers: [], replay: [], sync: [], generator: generator }
+
+  pure def merge_results(first: StateMachineResult, second: StateMachineResult): StateMachineResult =
+    {
+      sm: second.sm,
+      kv: second.kv,
+      net: first.net.concat(second.net),
+      timers: first.timers.concat(second.timers),
+      replay: first.replay.concat(second.replay),
+      sync: first.sync.concat(second.sync),
+      generator: second.generator,
+    }
+
+  pure def add_net_msg(receiver: Recipient, msg: Message, res: StateMachineResult): StateMachineResult =
+    res.with("net", res.net.append({ to: receiver, msg: msg }))
+
+  pure def call_consensus(d: StateMachine, kv: KVStorage, input: ConsensusInput, generator: BlockGenerator): { sm: StateMachine, out: ConsensusOutput, generator: BlockGenerator } =
+    val r = apply_consensus(d.consensus, kv, d.pacemaker.get_current_view(), d.pacemaker.get_high_qc(), input, generator)
+    { sm: d.with("consensus", r.consensus), out: r.out, generator: r.generator }
+
+  pure def add_effect(res: StateMachineResult, e: Effect): StateMachineResult =
+    match e {
+      | Send(env) => add_net_msg(env.to, env.msg, res)
+      | Timer(t) => res.with("timers", res.timers.append(t))
+    }
+
+  pure def release_view_inputs(res: StateMachineResult, view: View): StateMachineResult =
+    val released = release_view(res.sm.keeper, view)
+    res.with("sm", res.sm.with("keeper", released.keeper))
+      .with("replay", res.replay.concat(released.inputs))
+
+  pure def call_pacemaker(d: StateMachine, input: PacemakerInput): { sm: StateMachine, effects: List[Effect], out: PacemakerOutput } =
+    val r = apply_pacemaker(d.pacemaker, input)
+    { sm: d.with("pacemaker", r.pacemaker), effects: r.effects, out: r.out }
+
+  pure def handle_pacemaker_result(
+      kv: KVStorage,
+      called: { sm: StateMachine, effects: List[Effect], out: PacemakerOutput },
+      generator: BlockGenerator): StateMachineResult =
+    val base = state_machine_no_change(called.sm, kv, generator)
+    val applied = called.effects.foldl(base, add_effect)
+    match called.out {
+      | ProposeNow(view) =>
+        val released = release_view_inputs(applied, view)
+        val proposed = on_propose_request(released.sm, released.kv, view, released.generator)
+        merge_results(released, proposed)
+      | ViewAdvanced(view) => release_view_inputs(applied, view)
+      | NoPacemakerOutput => applied
+    }
+
+  pure def check_missing_parent(kv: KVStorage, hash: Hash): Option[Hash] =
+    match get_block_by_hash(kv, hash) {
+      | None => Some(hash)
+      | Some(_) => None
+    }
+
+  pure def handle_proposal(d: StateMachine, kv: KVStorage, signed: { sender: NodeID, proposal: Proposal }, generator: BlockGenerator): StateMachineResult =
+    val proposal = signed.proposal
+    if (signed.sender != d.pacemaker.get_leader_by_view(proposal.view)
+        or not(is_valid_qc(proposal.block.justify))
+        or proposal.block.parent != proposal.block.justify.block
+        or proposal.block.justify.view > proposal.view)
+      state_machine_no_change(d, kv, generator)
+    else
+      match check_missing_parent(kv, proposal.block.parent) {
+        | Some(missing) => buffer_input(d, kv, missing, NewProposal(signed), generator)
+        | None =>
+          if (proposal.view != proposal.block.justify.view + 1 and proposal.view > d.pacemaker.get_current_view())
+            val parked = d.with("keeper", buffer_for_view(d.keeper, proposal.view, NewProposal(signed)))
+            on_quorum_certificate(parked, kv, proposal.block.justify, generator)
+          else
+            on_proposal(d, kv, signed, generator)
+      }
+
+  pure def handle_status(d: StateMachine, kv: KVStorage, status: { sender: NodeID, qc: CertifiedBlock, view: View }, generator: BlockGenerator): StateMachineResult =
+    if (not(d.pacemaker.is_leader(status.view)) or not(is_valid_qc(status.qc)))
+      state_machine_no_change(d, kv, generator)
+    else
+      match check_missing_parent(kv, status.qc.block) {
+        | Some(missing) => buffer_input(d, kv, missing, NewStatus(status), generator)
+        | None =>
+          if (status.view > d.pacemaker.get_current_view())
+            val parked = d.with("keeper", buffer_for_view(d.keeper, status.view, NewStatus(status)))
+            on_quorum_certificate(parked, kv, status.qc, generator)
+          else
+            on_status(d, kv, status, generator)
+      }
+
+  pure def handle_quorum_certificate(d: StateMachine, kv: KVStorage, qc: CertifiedBlock, generator: BlockGenerator): StateMachineResult =
+    if (not(is_valid_qc(qc)))
+      state_machine_no_change(d, kv, generator)
+    else
+      match check_missing_parent(kv, qc.block) {
+        | Some(missing) => buffer_input(d, kv, missing, NewQC(qc), generator)
+        | None => on_quorum_certificate(d, kv, qc, generator)
+      }
+
+  // Blocksync delivers ancestors before descendants. Stored blocks have already passed Update.
+  pure def handle_block_synced(d: StateMachine, kv: KVStorage, block: Block, generator: BlockGenerator): StateMachineResult =
+    if (not(is_valid_qc(block.justify)) or not(extends_justify(block, kv)))
+      state_machine_no_change(d, kv, generator)
+    else
+      on_block_synced(d, kv, block, generator)
+
+  pure def on_proposal(d: StateMachine, kv: KVStorage, signed: { sender: NodeID, proposal: Proposal }, generator: BlockGenerator): StateMachineResult =
+    val processed = on_quorum_certificate(d, kv, signed.proposal.block.justify, generator)
+    val handled = call_proposal_qc_processed(processed.sm, processed.kv, signed.proposal, processed.generator)
+    merge_results(processed, handled)
+
+  pure def on_block_synced(d: StateMachine, kv: KVStorage, block: Block, generator: BlockGenerator): StateMachineResult =
+    val released = release_block_inputs(state_machine_no_change(d, kv, generator), block.hash)
+    val updated = call_update_locked(released.sm, released.kv, block, released.generator)
+    val processed = on_quorum_certificate(updated.sm, updated.kv, block.justify, updated.generator)
+    merge_results(released, processed)
+
+  pure def buffer_input(d: StateMachine, kv: KVStorage, missing: Hash, input: StateMachineInput, generator: BlockGenerator): StateMachineResult =
+    val parked = d.with("keeper", buffer_for_block(d.keeper, missing, input))
+    state_machine_no_change(parked, kv, generator).with("sync", [missing])
+
+  pure def release_block_inputs(res: StateMachineResult, hash: Hash): StateMachineResult =
+    val released = release_block(res.sm.keeper, hash)
+    res.with("sm", res.sm.with("keeper", released.keeper))
+      .with("replay", res.replay.concat(released.inputs))
+
+  pure def call_proposal_qc_processed(d: StateMachine, kv: KVStorage, proposal: Proposal, generator: BlockGenerator): StateMachineResult =
+    val processed = call_consensus(d, kv, ReceivedProposal(proposal), generator)
+    match processed.out {
+      | ConfirmVote(vote) =>
+        val updated = call_update_locked(processed.sm, kv, proposal.block, processed.generator)
+        val result = state_machine_no_change(updated.sm, updated.kv, updated.generator)
+        val voted = add_net_msg(Node(updated.sm.pacemaker.get_leader_by_view(vote.view + 1)), VoteMsg(vote), result)
+        release_block_inputs(voted, proposal.block.hash)
+      | RejectVote(block) =>
+        val updated = call_update_locked(processed.sm, kv, block, processed.generator)
+        release_block_inputs(state_machine_no_change(updated.sm, updated.kv, updated.generator), block.hash)
+      | _ => state_machine_no_change(processed.sm, kv, processed.generator)
+    }
+
+  pure def call_update_locked(d: StateMachine, kv: KVStorage, block: Block, generator: BlockGenerator): { sm: StateMachine, kv: KVStorage, generator: BlockGenerator } =
+    val stored = insert_block(kv, block)
+    val updated = call_consensus(d, stored, Update(block), generator)
+    match updated.out {
+      | Commit(blocks) => { sm: updated.sm, kv: on_commit(stored, blocks), generator: updated.generator }
+      | _ => { sm: updated.sm, kv: stored, generator: updated.generator }
+    }
+
+  pure def on_commit(kv: KVStorage, blocks: List[Block]): KVStorage =
+    blocks.foldl(kv, (acc, b) => commit_block(acc, b))
+
+  pure def on_vote(d: StateMachine, kv: KVStorage, signed: { sender: NodeID, vote: GenericVote }, generator: BlockGenerator): StateMachineResult =
+    if (not(d.pacemaker.is_leader(signed.vote.view + 1)))
+      state_machine_no_change(d, kv, generator)
+    else if (signed.vote.view > d.pacemaker.get_current_view())
+      val parked = d.with("keeper", buffer_for_view(d.keeper, signed.vote.view, NewVote(signed)))
+      state_machine_no_change(parked, kv, generator)
+    else
+      val r = apply_collector(d.collector, GenericVoteInput(signed))
+      val collected = d.with("collector", r.new_collector)
+      match r.out {
+        | GenericOutput(generic) =>
+          match generic {
+            | Ready(qc) => state_machine_no_change(collected, kv, generator).with("replay", [NewQC(qc)])
+            | _ => state_machine_no_change(collected, kv, generator)
+          }
+        | _ => state_machine_no_change(collected, kv, generator)
+      }
+
+  pure def on_propose_request(d: StateMachine, kv: KVStorage, view: View, generator: BlockGenerator): StateMachineResult =
+    val proposed = call_consensus(d, kv, MakeProposal(view), generator)
+    match proposed.out {
+      | Propose(proposal) =>
+        val result = state_machine_no_change(proposed.sm, kv, proposed.generator)
+        add_net_msg(All, ProposalMsg(proposal), result)
+      | _ => state_machine_no_change(proposed.sm, kv, proposed.generator)
+    }
+
+  pure def on_view_timer_fired(d: StateMachine, kv: KVStorage, v: View, generator: BlockGenerator): StateMachineResult =
+    val called = call_pacemaker(d, ViewTimerExpired(v))
+    handle_pacemaker_result(kv, called, generator)
+
+  pure def on_lock_timer_fired(d: StateMachine, kv: KVStorage, v: View, generator: BlockGenerator): StateMachineResult =
+    val called = call_pacemaker(d, LockTimerExpired(v))
+    handle_pacemaker_result(kv, called, generator)
+
+  pure def on_status(d: StateMachine, kv: KVStorage, status: { sender: NodeID, qc: CertifiedBlock, view: View }, generator: BlockGenerator): StateMachineResult =
+    val called = call_pacemaker(d, ReceivedStatus(status))
+    handle_pacemaker_result(kv, called, generator)
+
+  pure def on_timeout_certificate(d: StateMachine, kv: KVStorage, tc: CertifiedView, generator: BlockGenerator): StateMachineResult =
+    val called = call_pacemaker(d, ReceivedTC(tc))
+    handle_pacemaker_result(kv, called, generator)
+
+  pure def on_quorum_certificate(d: StateMachine, kv: KVStorage, qc: CertifiedBlock, generator: BlockGenerator): StateMachineResult =
+    val called = call_pacemaker(d, ReceivedQC(qc))
+    handle_pacemaker_result(kv, called, generator)
+
+  pure def on_wish(d: StateMachine, kv: KVStorage, wish: { sender: NodeID, view: View }, generator: BlockGenerator): StateMachineResult =
+    if (epoch_leaders(wish.view).contains(d.pacemaker.id))
+      call_wish_collector(d, kv, wish, generator)
+    else
+      state_machine_no_change(d, kv, generator)
+
+  pure def call_wish_collector(d: StateMachine, kv: KVStorage, wish: { sender: NodeID, view: View }, generator: BlockGenerator): StateMachineResult =
+    val r = apply_collector(d.collector, WishInput(wish))
+    val collected = d.with("collector", r.new_collector)
+    match r.out {
+      | TimeoutOutput(timeout) =>
+        match timeout {
+          | TimeoutReady(tc) => on_timeout_certificate(collected, kv, tc, generator)
+          | _ => state_machine_no_change(collected, kv, generator)
         }
-      | None => { state: popped.state, net: net, sync: [], generator: generator }
+      | _ => state_machine_no_change(collected, kv, generator)
     }
+
 }

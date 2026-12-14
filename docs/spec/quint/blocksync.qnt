@@ -1,7 +1,7 @@
 module blocksync {
   import types.* from "./types"
   import storage.* from "./storage"
-  import driver.* from "./driver"
+  import sm.* from "./sm"
 
   type BlockSync = {
     requested: Set[Hash],
@@ -36,7 +36,7 @@ module blocksync {
 
   type SyncResult = {
     blocksync: BlockSync,
-    inputs: List[DriverInput],
+    inputs: List[StateMachineInput],
   }
 
   pure def process_blocksync(bs: BlockSync, kv: KVStorage, source: Hash -> Block): SyncResult =

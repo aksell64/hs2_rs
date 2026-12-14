@@ -1,4 +1,4 @@
-use crate::protocol::driver::DriverInput;
+use crate::protocol::sm::StateMachineInput;
 use crate::storage::kv::{KV, KVBatch};
 use crate::storage::{KVError, LastEffects, ReadStorage, Storage, WriteStorage};
 use crate::types::View;
@@ -252,7 +252,7 @@ where
     fn get_inputs_up_to_view(
         &self,
         view: View,
-    ) -> Result<Vec<(View, u64, DriverInput<S, C>)>, KVError> {
+    ) -> Result<Vec<(View, u64, StateMachineInput<S, C>)>, KVError> {
         let from = key(INPUT_BY_VIEW, &[]);
         let (_, to) = view_range(INPUT_BY_VIEW, view);
         let mut inputs = Vec::new();
@@ -262,7 +262,7 @@ where
                 .map_err(|_| KVError::Corruption {
                     key: item.key.clone(),
                 })?;
-            let input = DriverInput::decode_all(&mut &item.value[..])
+            let input = StateMachineInput::decode_all(&mut &item.value[..])
                 .map_err(|_| KVError::Corruption { key: item.key })?;
             inputs.push((View::from_be_bytes(view), u64::from_be_bytes(id), input));
         }
@@ -273,7 +273,7 @@ where
     fn get_inputs_for_block(
         &self,
         hash: S::Digest,
-    ) -> Result<Vec<(u64, DriverInput<S, C>)>, KVError> {
+    ) -> Result<Vec<(u64, StateMachineInput<S, C>)>, KVError> {
         let (from, to) = block_input_range(hash.as_ref());
         let mut inputs = Vec::new();
         for item in self.kv.range(&from, &to)? {
@@ -284,7 +284,7 @@ where
                         key: item.key.clone(),
                     }
                 })?;
-            let input = DriverInput::decode_all(&mut &item.value[..])
+            let input = StateMachineInput::decode_all(&mut &item.value[..])
                 .map_err(|_| KVError::Corruption { key: item.key })?;
             inputs.push((u64::from_be_bytes(id), input));
         }
@@ -437,7 +437,7 @@ where
         &mut self,
         view: View,
         id: u64,
-        input: &DriverInput<S, C>,
+        input: &StateMachineInput<S, C>,
     ) -> Result<(), KVError> {
         self.put(input_key(INPUT_BY_VIEW, &view.to_be_bytes(), id), input)
     }
@@ -446,7 +446,7 @@ where
         &mut self,
         hash: S::Digest,
         id: u64,
-        input: &DriverInput<S, C>,
+        input: &StateMachineInput<S, C>,
     ) -> Result<(), KVError> {
         self.put(
             input_key(INPUT_BY_BLOCK, &hash.as_ref().encode(), id),
