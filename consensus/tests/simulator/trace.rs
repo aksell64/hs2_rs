@@ -1,3 +1,4 @@
+use crate::types::ReplicaID;
 use crate::viewer::{self, ViewerTrace};
 use hotstuff_consensus::mocks::scheme::TestDigest;
 use hotstuff_consensus::sm::Effects;
@@ -86,7 +87,12 @@ impl Snapshot {
 }
 
 impl<D: Digest> Trace<D> {
-    pub fn create(setup: &str, n: u32, seed: u64, crashed: &BTreeSet<NodeID>) -> io::Result<Self> {
+    pub fn create(
+        setup: &str,
+        n: u32,
+        seed: u64,
+        crashed: &BTreeSet<ReplicaID>,
+    ) -> io::Result<Self> {
         let thread = std::thread::current();
         let test = NAME
             .get()
@@ -116,6 +122,12 @@ impl<D: Digest> Trace<D> {
         })
     }
 
+    pub fn register_replicas(&mut self, replicas: impl IntoIterator<Item = ReplicaID>) {
+        let replicas: Vec<_> = replicas.into_iter().collect();
+        self.lanes.ids.extend(replicas.iter().copied());
+        self.viewer.register_replicas(replicas);
+    }
+
     pub fn note(&mut self, note: String) {
         if !self.notes.contains(&note) {
             self.notes.push(note);
@@ -130,7 +142,7 @@ impl<D: Digest> Trace<D> {
     pub fn step<S: Scheme<Digest = D>, C: Command, CL: Clock + Debug>(
         &mut self,
         now: CL,
-        node_id: NodeID,
+        node_id: ReplicaID,
         event: &str,
         effects: &Effects<S, C, CL>,
         snapshot: Option<Snapshot>,
@@ -170,16 +182,16 @@ impl<D: Digest> Drop for Trace<D> {
 }
 
 struct Lanes<D> {
-    n: u32,
-    rows: Vec<String>,
-    states: BTreeMap<NodeID, Snapshot>,
+    ids: BTreeSet<ReplicaID>,
+    rows: Vec<(String, Option<ReplicaID>, String)>,
+    states: BTreeMap<ReplicaID, Snapshot>,
     block_views: HashMap<D, View>,
 }
 
 impl<D: Digest> Lanes<D> {
     fn new(n: u32) -> Self {
         Self {
-            n,
+            ids: (0..n).map(|id| ReplicaID::from(NodeID(id))).collect(),
             rows: Vec::new(),
             states: BTreeMap::new(),
             block_views: HashMap::new(),
@@ -187,15 +199,14 @@ impl<D: Digest> Lanes<D> {
     }
 
     fn mark<CL: Debug>(&mut self, at: CL, label: &str) {
-        let cells = vec![format!("**── {label} ──**"); self.n as usize];
         self.rows
-            .push(format!("| **{at:?}** | {} |", cells.join(" | ")));
+            .push((format!("{at:?}"), None, format!("**── {label} ──**")));
     }
 
     fn record<S: Scheme<Digest = D>, C: Command, CL: Clock + Debug>(
         &mut self,
         now: CL,
-        node_id: NodeID,
+        node_id: ReplicaID,
         event: &str,
         effects: &Effects<S, C, CL>,
         snapshot: Option<Snapshot>,
@@ -240,25 +251,28 @@ impl<D: Digest> Lanes<D> {
                 self.states.insert(node_id, snapshot);
             }
         }
-        let cells: Vec<String> = (0..self.n)
-            .map(|id| {
-                if NodeID::from(id) == node_id {
-                    lines.join("<br>")
-                } else {
-                    String::new()
-                }
-            })
-            .collect();
-        self.rows.push(format!("| {at} | {} |", cells.join(" | ")));
+        self.ids.insert(node_id);
+        self.rows.push((at, Some(node_id), lines.join("<br>")));
     }
 
     fn write(&self, out: &mut impl Write) -> io::Result<()> {
-        let nodes: Vec<String> = (0..self.n).map(|id| node(NodeID::from(id))).collect();
+        let nodes: Vec<String> = self.ids.iter().copied().map(replica).collect();
         writeln!(out, "{LANES_HEADER}\n")?;
         writeln!(out, "| t | {} |", nodes.join(" | "))?;
         writeln!(out, "|---:|{}", "---|".repeat(nodes.len()))?;
-        for row in &self.rows {
-            writeln!(out, "{row}")?;
+        for (at, actor, text) in &self.rows {
+            let cells: Vec<_> = self
+                .ids
+                .iter()
+                .map(|id| {
+                    if actor.is_none_or(|actor| actor == *id) {
+                        text.as_str()
+                    } else {
+                        ""
+                    }
+                })
+                .collect();
+            writeln!(out, "| {at} | {} |", cells.join(" | "))?;
         }
         Ok(())
     }
@@ -288,6 +302,14 @@ pub fn record_violation(violation: &str) -> io::Result<()> {
     let header = format!("**Violation:** {violation}\n\n{LANES_HEADER}");
     fs::write(&path, trace.replacen(LANES_HEADER, &header, 1))?;
     viewer::record_violation(&path.with_extension("json"), violation)
+}
+
+pub fn replica(id: ReplicaID) -> String {
+    if id.instance == 0 {
+        node(id.node_id)
+    } else {
+        format!("{}.{}", node(id.node_id), id.instance)
+    }
 }
 
 pub fn node(id: NodeID) -> String {

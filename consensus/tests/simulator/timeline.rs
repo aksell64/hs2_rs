@@ -1,7 +1,5 @@
-use crate::types::{Event, ManualClock};
-use hotstuff_consensus::network::network::Packet;
+use crate::types::{Event, ManualClock, NetworkPacket, ReplicaID};
 use hotstuff_consensus::types::clock::ClockSource;
-use hotstuff_types::node::NodeID;
 use std::collections::{BTreeMap, VecDeque};
 
 pub struct Timeline<CS: ClockSource> {
@@ -29,17 +27,21 @@ impl<CS: ClockSource> Timeline<CS> {
         self.queue.entry(fired_at).or_default().push_back(event);
     }
 
-    pub fn iter_packets_to(&self, node_id: NodeID) -> impl Iterator<Item = &Packet> {
+    pub fn iter_packets_to(&self, replica_id: ReplicaID) -> impl Iterator<Item = &NetworkPacket> {
         self.queue
             .values()
             .flatten()
             .filter_map(move |event| match event {
-                Event::Deliver { packet, .. } if packet.to == node_id => Some(packet),
+                Event::Deliver { packet, .. } if packet.to == replica_id => Some(packet),
                 _ => None,
             })
     }
 
-    pub fn take_packet_to_by_index(&mut self, node_id: NodeID, index: usize) -> Option<Packet> {
+    pub fn take_packet_to_by_index(
+        &mut self,
+        replica_id: ReplicaID,
+        index: usize,
+    ) -> Option<NetworkPacket> {
         let (at, event_index) = self
             .queue
             .iter()
@@ -48,7 +50,9 @@ impl<CS: ClockSource> Timeline<CS> {
                     .iter()
                     .enumerate()
                     .filter_map(move |(index, event)| match event {
-                        Event::Deliver { packet, .. } if packet.to == node_id => Some((at, index)),
+                        Event::Deliver { packet, .. } if packet.to == replica_id => {
+                            Some((at, index))
+                        }
                         _ => None,
                     })
             })
@@ -60,13 +64,13 @@ impl<CS: ClockSource> Timeline<CS> {
         }
     }
 
-    pub fn take_start(&mut self, node_id: NodeID) -> Option<Event> {
+    pub fn take_start(&mut self, replica_id: ReplicaID) -> Option<Event> {
         let mut starts = self.queue.iter().flat_map(|(&at, events)| {
             events
                 .iter()
                 .enumerate()
                 .filter_map(move |(index, event)| match event {
-                    Event::Start { node_id: id } => (*id == node_id).then_some((at, index)),
+                    Event::Start { replica_id: id } => (*id == replica_id).then_some((at, index)),
                     _ => None,
                 })
         });
@@ -74,17 +78,18 @@ impl<CS: ClockSource> Timeline<CS> {
         let first = starts.next()?;
         assert!(
             starts.next().is_none(),
-            "multiple Start events for {node_id:?}"
+            "multiple Start events for {replica_id:?}"
         );
 
         let (at, event_index) = first;
         self.take(at, event_index)
     }
 
-    pub fn cancel_sync(&mut self, id: NodeID) {
+    pub fn cancel_sync(&mut self, id: ReplicaID) {
         self.queue.retain(|_, events| {
-            events
-                .retain(|event| !matches!(event, Event::Synced { node_id, .. } if *node_id == id));
+            events.retain(
+                |event| !matches!(event, Event::Synced { replica_id, .. } if *replica_id == id),
+            );
             !events.is_empty()
         });
     }

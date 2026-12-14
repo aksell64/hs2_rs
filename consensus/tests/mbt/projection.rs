@@ -1,6 +1,6 @@
 use crate::adapter::Adapter;
 use crate::dsl::VirtualClock;
-use crate::types::Replica;
+use crate::types::{Replica, ReplicaID};
 use anyhow::{Context, anyhow, bail, ensure};
 use codec::{DecodeAll, Encode};
 use hotstuff_consensus::mocks::mempool::IncrementalMempool;
@@ -149,15 +149,16 @@ impl<R: AsRef<Adapter>> State<R> for Spec {
         let mut inbox = BTreeMap::new();
         let mut blocksyncs = BTreeMap::new();
         for id in state.running() {
+            ensure!(id.instance == 0, "Quint has no state for replica {id:?}");
             let node = state
                 .replica(id)
                 .with_context(|| format!("node {id:?} is not running"))?;
-            nodes_states.insert(u32::from(id), project_node(adapter, id, node)?);
+            nodes_states.insert(u32::from(id.node_id), project_node(adapter, id, node)?);
             blocksyncs.insert(
-                u32::from(id),
+                u32::from(id.node_id),
                 SpecBlockSync {
                     requested: adapter
-                        .sync_requests(id)
+                        .sync_requests(id.node_id)
                         .map(|hash| adapter.spec_hash(hash))
                         .collect::<Result<_>>()?,
                 },
@@ -166,8 +167,14 @@ impl<R: AsRef<Adapter>> State<R> for Spec {
         for id in adapter.inbox_nodes() {
             let packets = state
                 .timeline()
-                .iter_packets_to(id)
-                .map(|packet| project_packet(adapter, packet.from, &packet.bytes))
+                .iter_packets_to(id.into())
+                .map(|packet| {
+                    ensure!(
+                        packet.from.instance == 0 && packet.to.instance == 0,
+                        "Quint has no packet endpoints for replica instances"
+                    );
+                    project_packet(adapter, packet.from.node_id, &packet.bytes)
+                })
                 .collect::<Result<_>>()?;
             inbox.insert(u32::from(id), packets);
         }
@@ -201,7 +208,7 @@ fn read(
 
 fn project_node(
     adapter: &Adapter,
-    id: NodeID,
+    id: ReplicaID,
     node: &Replica<VirtualClock, IncrementalScheme, TestCommand, IncrementalMempool>,
 ) -> Result<SpecNode> {
     let db = read(node);

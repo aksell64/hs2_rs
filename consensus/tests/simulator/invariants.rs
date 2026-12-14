@@ -1,18 +1,17 @@
+use crate::types::{Context, ReplicaID};
 use anyhow::{Context as _, Result, ensure};
-use crate::types::Context;
 use hotstuff_consensus::storage::ReadStorage;
 use hotstuff_consensus::types::View;
 use hotstuff_consensus::types::block::Command;
 use hotstuff_consensus::types::clock::ClockSource;
 use hotstuff_consensus::types::mempool::Mempool;
 use hotstuff_crypto::sign::Scheme;
-use hotstuff_types::node::NodeID;
 use std::collections::BTreeMap;
 
 pub fn safety<CS: ClockSource, S: Scheme, C: Command, M: Mempool<C>>()
 -> impl FnMut(&Context<'_, CS, S, C, M>) -> Result<()> {
     let mut canonical: BTreeMap<u64, S::Digest> = BTreeMap::new();
-    let mut checked: BTreeMap<NodeID, usize> = BTreeMap::new();
+    let mut checked: BTreeMap<ReplicaID, usize> = BTreeMap::new();
     move |ctx| {
         for (id, log) in ctx.honest_commit_logs() {
             let done = checked.entry(id).or_insert(0);

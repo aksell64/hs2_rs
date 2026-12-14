@@ -162,6 +162,7 @@ const esc = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;',
 const md = s => esc(s).replace(/`([^`]+)`/g, '<code>$1</code>').replace(/\*\*([^*]+)\*\*/g, '<b>$1</b>');
 const css = v => getComputedStyle(document.documentElement).getPropertyValue(v).trim();
 const nodeColor = h => `var(--n${h % 7})`;
+const hostName = h => D.meta.host_labels?.[h] ?? `n${h}`;
 const kindColor = k => `var(${KIND_VAR[k] || '--k-other'})`;
 const NS = 'http://www.w3.org/2000/svg';
 
@@ -197,7 +198,7 @@ function load(data) {
   D.blockBy = Object.fromEntries(D.blocks.map(b => [b.hash, b]));
   const f = D.meta.faulty || [];
   D.faulty = f;
-  $('meta').textContent = `${D.meta.model} · ${D.meta.source} · ${D.meta.steps} steps · running ${D.meta.running.join(',')}` + (f.length ? ` · ${D.meta.faulty_label || 'faulty'} ${f.join(',')}` : '');
+  $('meta').textContent = `${D.meta.model} · ${D.meta.source} · ${D.meta.steps} steps · running ${D.meta.running.map(hostName).join(',')}` + (f.length ? ` · ${D.meta.faulty_label || 'faulty'} ${f.map(hostName).join(',')}` : '');
   $('slider').max = $('stepnum').max = D.steps.length - 1;
   D.hasTime = D.steps.every(s => s.time !== undefined && !Number.isNaN(+s.time));
   $('timeLabel').style.display = D.hasTime ? '' : 'none';
@@ -268,7 +269,7 @@ function laneHeaders() {
     const role = mutated ? 'mutated' : faulty ? D.meta.faulty_label || 'faulty' : '';
     const group = el('g', { class: 'lane-name' }, lanes);
     group.onclick = () => toggleNode(host);
-    el('text', { x, y: 16, 'text-anchor': 'middle', 'font-size': 12, 'font-weight': 600, style: `fill:${nodeColor(host)}` }, group, `n${host}${role ? ` (${role})` : ''}`);
+    el('text', { x, y: 16, 'text-anchor': 'middle', 'font-size': 12, 'font-weight': 600, style: `fill:${nodeColor(host)}` }, group, `${hostName(host)}${role ? ` (${role})` : ''}`);
     if (Object.hasOwn(behaviors, host)) {
       const names = behaviors[host], full = names.length ? names.join(', ') : 'no handler';
       const anchor = host === D.meta.hosts[0] ? 'start' : host === D.meta.hosts[D.meta.hosts.length - 1] ? 'end' : 'middle';
@@ -331,7 +332,7 @@ function chart() {
     const line = el('line', attrs, arrows);
     const dot = m.recv !== null ? el('circle', { cx: x2, cy: y2, r: 2, style: `fill:${kindColor(m.kind)}`, opacity: .8 }, arrows) : null;
     const hit = el('line', { x1, y1, x2, y2, stroke: 'transparent', 'stroke-width': 7 }, arrows);
-    hit.onmousemove = e => tip(e, `<b>${esc(m.kind)}</b> n${m.from} → n${m.to} · sent ${m.send}${m.dropped ? ' · dropped by the network' : m.recv === null ? '' : ' · received ' + m.recv}<br><code>${esc(m.text)}</code>`);
+    hit.onmousemove = e => tip(e, `<b>${esc(m.kind)}</b> ${hostName(m.from)} → ${hostName(m.to)} · sent ${m.send}${m.dropped ? ' · dropped by the network' : m.recv === null ? '' : ' · received ' + m.recv}<br><code>${esc(m.text)}</code>`);
     hit.onmouseleave = untip;
     hit.onclick = () => pick(m.recv === null ? m.send : m.recv);
     D.arrowEls.push({ m, line, dot });
@@ -390,7 +391,7 @@ function stepCaption(i) {
   const s = D.steps[i], m = D.byStep[i].recv[0];
   if (m) {
     const parts = /^(\w+)\((v\d+)(?:,\s*(b\d+))?/.exec(m.text);
-    return `← n${m.from} ${parts ? parts.slice(1).filter(Boolean).join(' ') : m.kind}`;
+    return `← ${hostName(m.from)} ${parts ? parts.slice(1).filter(Boolean).join(' ') : m.kind}`;
   }
   const view = (/\((\d+)\)/.exec(s.label) || [])[1];
   if (s.action === 'view_timeout') return `view timer v${view}`;
@@ -607,7 +608,7 @@ function detail() {
   $('steptitle').textContent = `Step ${cur} / ${D.steps.length - 1}` + (s.time !== undefined ? ` · t = ${s.time}` : '');
   const qcs = (D.qcAt[cur] || []).filter(() => cur > 0).map(q => `<div>new QC b${q.block}@v${q.view} ${esc(q.signers)}</div>`).join('');
   const marks = (D.marksAt[cur] || []).map(m => `<div class="mark-note${m.violation ? ' violation' : ''}">── ${esc(m.label)} · t = ${esc(m.time)} ──</div>`).join('');
-  $('action').innerHTML = `<div><code>${esc(s.action)}</code>${s.actor !== null && s.actor !== undefined ? ` · n${s.actor}` : ''} ${s.tags.map(t => `<span class="tag">${t}</span>`).join('')}</div><div style="margin-top:4px">${md(s.label)}</div><div class="caption-row"><code id="caption">${esc(fullCaption(cur))}</code><button id="copyCaption" title="Copy the caption of this point">copy</button></div>${qcs}${marks}`;
+  $('action').innerHTML = `<div><code>${esc(s.action)}</code>${s.actor !== null && s.actor !== undefined ? ` · ${hostName(s.actor)}` : ''} ${s.tags.map(t => `<span class="tag">${t}</span>`).join('')}</div><div style="margin-top:4px">${md(s.label)}</div><div class="caption-row"><code id="caption">${esc(fullCaption(cur))}</code><button id="copyCaption" title="Copy the caption of this point">copy</button></div>${qcs}${marks}`;
   tree();
   blockCard();
   pointCard();
@@ -636,7 +637,7 @@ function stateChanges(s, prev) {
   for (const k of Object.keys(s.nodes)) {
     const was = prev.nodes[k], now = s.nodes[k];
     if (!was) continue;
-    const prefix = +k === s.actor ? '' : `n${k} `;
+    const prefix = +k === s.actor ? '' : `${hostName(k)} `;
     for (const [name, get] of ROWS) {
       if (name === 'committed' || name === 'stored') {
         const added = now[name].filter(h => !was[name].includes(h));
@@ -653,7 +654,7 @@ function stateChanges(s, prev) {
 function stepEffects(i) {
   const s = D.steps[i], groups = new Map();
   for (const m of D.byStep[i].sent) groups.set(m.text, [...(groups.get(m.text) || []), m]);
-  const arrival = m => `n${m.to}${m.dropped ? ' dropped' : m.recv === null ? '' : ' ' + stepLink(m.recv)}`;
+  const arrival = m => `${hostName(m.to)}${m.dropped ? ' dropped' : m.recv === null ? '' : ' ' + stepLink(m.recv)}`;
   const effects = [...groups].map(([text, group]) => `sent <code>${esc(text)}</code> → ${group.map(arrival).join(', ')}`);
   if (i > 0) for (const q of D.qcAt[i] || []) effects.push(`new QC <code>b${q.block}@v${q.view}</code>`);
   if (s.tags.includes('sync') && s.action !== 'synced') effects.push('requested blocksync');
@@ -663,9 +664,9 @@ function stepEffects(i) {
 
 function pointHtml(i, openLink) {
   const s = D.steps[i], prev = i > 0 ? D.steps[i - 1] : null, m = D.byStep[i].recv[0], note = EVENT_NOTES[s.action];
-  const rows = [['node', `${s.actor !== null && s.actor !== undefined ? `n${s.actor}` : '—'} · step ${i}${s.time !== undefined ? ` · t = ${esc(s.time)}` : ''}${openLink ? ` · <span class="link" data-step="${i}">open</span>` : ''}`]];
+  const rows = [['node', `${s.actor !== null && s.actor !== undefined ? `${hostName(s.actor)}` : '—'} · step ${i}${s.time !== undefined ? ` · t = ${esc(s.time)}` : ''}${openLink ? ` · <span class="link" data-step="${i}">open</span>` : ''}`]];
   rows.push(['event', m
-    ? `received <code>${esc(m.text)}</code> from n${m.from}, sent ${stepLink(m.send)}, took ${delayOf(m)}`
+    ? `received <code>${esc(m.text)}</code> from ${hostName(m.from)}, sent ${stepLink(m.send)}, took ${delayOf(m)}`
     : `${md(s.label)}${note ? ` <span class="empty">· ${note}</span>` : ''}`]);
   if (s.executed_behaviors?.length) rows.push(['handlers', behaviorTags(s)]);
   const effects = stepEffects(i), changes = stateChanges(s, prev);
@@ -681,7 +682,7 @@ function pointCard() {
 }
 
 function chainOrigin(s) {
-  const who = s.actor !== null && s.actor !== undefined ? `n${s.actor}: ` : '';
+  const who = s.actor !== null && s.actor !== undefined ? `${hostName(s.actor)}: ` : '';
   const view = (/\((\d+)\)/.exec(s.label) || [])[1];
   const text = {
     init: 'initial state',
@@ -702,7 +703,7 @@ function chainCard() {
   const row = (step, html) => `<div class="hop" data-hop="${step}">${chainOpen.has(step) ? '▾' : '▸'} ${html}</div>${chainOpen.has(step) ? `<div class="kv hop-detail">${pointHtml(step, true)}</div>` : ''}`;
   const rows = [row(root, `<b>${chainOrigin(r)}</b> ${stepLink(root)}`)];
   if (hops.length > 12) rows.push(`<div class="empty">… ${hops.length - 12} more hops</div>`);
-  for (const m of hops.slice(0, 12).reverse()) rows.push(row(m.recv, `<span class="sw" style="background:${kindColor(m.kind)}"></span> n${m.from} → n${m.to} <code>${esc(m.text)}</code> <span class="empty">+${delayOf(m)}</span> ${stepLink(m.recv)}`));
+  for (const m of hops.slice(0, 12).reverse()) rows.push(row(m.recv, `<span class="sw" style="background:${kindColor(m.kind)}"></span> ${hostName(m.from)} → ${hostName(m.to)} <code>${esc(m.text)}</code> <span class="empty">+${delayOf(m)}</span> ${stepLink(m.recv)}`));
   $('chain').innerHTML = rows.join('');
 }
 
@@ -712,14 +713,14 @@ function blockCard() {
   const qc = D.qcs.find(q => q.block === b.hash);
   const commits = D.meta.hosts.map(h => {
     const i = D.steps.findIndex(s => s.nodes[h] && (s.nodes[h].committed.includes(b.hash) || s.nodes[h].exec_hash === b.hash));
-    return `n${h} ${i < 0 ? '—' : stepLink(i)}`;
+    return `${hostName(h)} ${i < 0 ? '—' : stepLink(i)}`;
   }).join(' · ');
-  box.innerHTML = `<div><b>b${b.hash}</b> proposed ${stepLink(b.minted)}${b.proposer !== null && b.proposer !== undefined ? ` by n${b.proposer}` : ''} · QC ${qc ? stepLink(qc.step) : '—'}</div><div>committed: ${commits}</div><div class="empty">click the block again to clear</div>`;
+  box.innerHTML = `<div><b>b${b.hash}</b> proposed ${stepLink(b.minted)}${b.proposer !== null && b.proposer !== undefined ? ` by ${hostName(b.proposer)}` : ''} · QC ${qc ? stepLink(qc.step) : '—'}</div><div>committed: ${commits}</div><div class="empty">click the block again to clear</div>`;
 }
 
 function msgs() {
   const { sent, recv } = D.byStep[cur];
-  const line = (m, dir) => `<div><span class="sw" style="background:${kindColor(m.kind)}"></span> ${dir} n${m.from} → n${m.to} <code>${esc(m.text)}</code> <span class="empty">${dir === 'sent' ? (m.recv === null ? '' : 'recv @' + m.recv) : 'sent @' + m.send}</span></div>`;
+  const line = (m, dir) => `<div><span class="sw" style="background:${kindColor(m.kind)}"></span> ${dir} ${hostName(m.from)} → ${hostName(m.to)} <code>${esc(m.text)}</code> <span class="empty">${dir === 'sent' ? (m.recv === null ? '' : 'recv @' + m.recv) : 'sent @' + m.send}</span></div>`;
   const html = recv.map(m => line(m, 'recv')).join('') + sent.map(m => line(m, 'sent')).join('');
   $('msgs').innerHTML = html || '<span class="empty">none</span>';
 }
@@ -768,14 +769,15 @@ function tree() {
     const n = D.meta.committee_size, spec = !('view' in b);
     const view = spec ? Math.floor(b.hash / 2 / n) : b.view, prop = spec ? Math.floor(b.hash / 2) % n : b.proposer;
     el('text', { x: x + 6, y: y + 13, 'font-size': 11, 'font-weight': 600, class: 'mono' }, g, `b${b.hash}${spec && b.hash % 2 ? "'" : ''}`);
-    el('text', { x: x + 6, y: y + 25, 'font-size': 9, style: 'fill:var(--muted)' }, g, b.height === 0 ? 'genesis' : `h${b.height}` + (view !== null ? ` v${view}` : '') + (prop !== null ? ` n${prop}` : ''));
+    el('text', { x: x + 6, y: y + 25, 'font-size': 9, style: 'fill:var(--muted)' }, g, b.height === 0 ? 'genesis' : `h${b.height}` + (view !== null ? ` v${view}` : '') + (prop !== null ? ` ${hostName(prop)}` : ''));
     let cx = x;
     for (const k of running) {
       const n = s.nodes[k];
       const t = (n.committed.includes(b.hash) || n.exec_hash === b.hash ? 'C' : '') + (n.lock.block === b.hash ? 'L' : '') + (n.high_qc.block === b.hash ? 'H' : '');
       if (!t) continue;
-      el('text', { x: cx, y: y + BH + 11, 'font-size': 9, 'font-weight': 600, style: `fill:${nodeColor(+k)}` }, g, `${k}${t}`);
-      cx += 8 + t.length * 6;
+      const label = `${hostName(k).slice(1)}${t}`;
+      el('text', { x: cx, y: y + BH + 11, 'font-size': 9, 'font-weight': 600, style: `fill:${nodeColor(+k)}` }, g, label);
+      cx += 2 + label.length * 6;
     }
     g.onmousemove = e => tip(e, `<code>b${b.hash}</code> height ${b.height}, parent b${b.parent}, minted @${b.minted}<br>justify QC(b${b.justify.block}@v${b.justify.view} ${esc(b.justify.signers)})${cert ? '' : '<br>no QC yet'}`);
     g.onmouseleave = untip;
@@ -820,7 +822,7 @@ const ROWS = [
 function table() {
   const s = D.steps[cur], p = cur > 0 ? D.steps[cur - 1] : null;
   const ids = Object.keys(s.nodes);
-  let html = '<tr><th></th>' + ids.map(k => `<th style="color:${nodeColor(+k)}">n${k}${+k === s.actor ? ' ●' : ''}</th>`).join('') + '</tr>';
+  let html = '<tr><th></th>' + ids.map(k => `<th style="color:${nodeColor(+k)}">${hostName(k)}${+k === s.actor ? ' ●' : ''}</th>`).join('') + '</tr>';
   for (const [name, get] of ROWS) {
     const vals = ids.map(k => get(s.nodes[k], k, s));
     if (vals.every(v => v === null)) continue;

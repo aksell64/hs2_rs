@@ -1,6 +1,8 @@
 use crate::dsl::{NodeSelector, VirtualClock};
 use crate::rng::Randomness;
-use crate::types::{Context, Duration, GlobalState, NodeEffects, Packet, Replica, no_effects};
+use crate::types::{
+    Context, Duration, GlobalState, NodeEffects, Packet, Replica, ReplicaID, no_effects,
+};
 use anyhow::{Result, ensure};
 use hotstuff_consensus::mocks::kv::MemoryKV;
 use hotstuff_consensus::mocks::mempool::TestMempool;
@@ -27,7 +29,7 @@ pub struct Adversary<
 > {
     pub delivery: D,
     pub byzantine_nodes: BTreeSet<NodeID>,
-    pub behaviors: BTreeMap<NodeID, Vec<ByzantineProxy<'static, CS, S, C, M>>>,
+    pub behaviors: BTreeMap<ReplicaID, Vec<ByzantineProxy<'static, CS, S, C, M>>>,
     factories: Vec<BehaviorFactory<CS, S, C, M>>,
 }
 
@@ -103,10 +105,16 @@ impl<CS: ClockSource, S: Scheme, C: Command, M: Mempool<C>, D: DeliveryPolicy<CS
         self
     }
 
-    pub fn prepare_behaviors(&mut self, committee_size: u32, rng: &Randomness) -> Result<()> {
+    pub fn prepare_behaviors(
+        &mut self,
+        committee_size: u32,
+        replica_ids: impl IntoIterator<Item = ReplicaID>,
+        rng: &Randomness,
+    ) -> Result<()> {
         if self.factories.is_empty() {
             return Ok(());
         }
+        let replica_ids: Vec<_> = replica_ids.into_iter().collect();
         let byzantines: Vec<_> = self.byzantine_nodes.iter().copied().collect();
         let honest: Vec<_> = (0..committee_size)
             .map(NodeID::from)
@@ -133,10 +141,16 @@ impl<CS: ClockSource, S: Scheme, C: Command, M: Mempool<C>, D: DeliveryPolicy<CS
                     .collect(),
             };
             for id in selected {
-                self.behaviors
-                    .entry(id)
-                    .or_default()
-                    .push((factory.constructor)());
+                for replica_id in replica_ids
+                    .iter()
+                    .copied()
+                    .filter(|replica| replica.node_id == id)
+                {
+                    self.behaviors
+                        .entry(replica_id)
+                        .or_default()
+                        .push((factory.constructor)());
+                }
             }
         }
         Ok(())
@@ -195,11 +209,7 @@ pub struct FixedDelay<D> {
 impl<CS: ClockSource, S: Scheme, C: Command, M: Mempool<C>> DeliveryPolicy<CS, S, C, M>
     for FixedDelay<Duration<CS>>
 {
-    fn route(
-        &mut self,
-        _: &DeliveryContext<CS, S, C, M>,
-        _: &Packet<S, C>,
-    ) -> Duration<CS> {
+    fn route(&mut self, _: &DeliveryContext<CS, S, C, M>, _: &Packet<S, C>) -> Duration<CS> {
         self.delay
     }
 }
@@ -209,11 +219,7 @@ pub struct StableDelay;
 impl<CS: ClockSource, S: Scheme, C: Command, M: Mempool<C>> DeliveryPolicy<CS, S, C, M>
     for StableDelay
 {
-    fn route(
-        &mut self,
-        context: &DeliveryContext<CS, S, C, M>,
-        _: &Packet<S, C>,
-    ) -> Duration<CS> {
+    fn route(&mut self, context: &DeliveryContext<CS, S, C, M>, _: &Packet<S, C>) -> Duration<CS> {
         context.state.stable_net_delay()
     }
 }
@@ -261,16 +267,16 @@ impl<S: Scheme, C: Command, M: Mempool<C>, P: DeliveryPolicy<VirtualClock, S, C,
 }
 
 pub struct Partition {
-    groups: Vec<BTreeSet<NodeID>>,
+    groups: Vec<BTreeSet<ReplicaID>>,
     heal: u64,
     delay: u64,
 }
 
-pub fn partition<const N: usize>(groups: [&[u32]; N], heal: u64, delay: u64) -> Partition {
+pub fn partition<const N: usize>(groups: [&[ReplicaID]; N], heal: u64, delay: u64) -> Partition {
     Partition {
         groups: groups
             .iter()
-            .map(|group| group.iter().copied().map(NodeID::from).collect())
+            .map(|group| group.iter().copied().collect())
             .collect(),
         heal,
         delay,
@@ -278,11 +284,11 @@ pub fn partition<const N: usize>(groups: [&[u32]; N], heal: u64, delay: u64) -> 
 }
 
 pub fn isolate_node_from_all(node: u32, heal: u64, delay: u64) -> Partition {
-    partition([&[node]], heal, delay)
+    partition([&[ReplicaID::from(NodeID(node))]], heal, delay)
 }
 
 impl Partition {
-    fn group_of(&self, id: NodeID) -> Option<usize> {
+    fn group_of(&self, id: ReplicaID) -> Option<usize> {
         self.groups.iter().position(|group| group.contains(&id))
     }
 }
@@ -423,7 +429,7 @@ pub struct ByzantineContext<
     C: Command = TestCommand,
     M: Mempool<C> = TestMempool,
 > {
-    id: NodeID,
+    id: ReplicaID,
     replica: &'a mut Replica<CS, S, C, M>,
     state: &'a GlobalState<CS, S, C, M>,
     pub randomness: Randomness,
@@ -431,7 +437,7 @@ pub struct ByzantineContext<
 
 impl<'a, CS: ClockSource, S: Scheme, C: Command, M: Mempool<C>> ByzantineContext<'a, CS, S, C, M> {
     pub fn new(
-        id: NodeID,
+        id: ReplicaID,
         replica: &'a mut Replica<CS, S, C, M>,
         state: &'a GlobalState<CS, S, C, M>,
         randomness: Randomness,
@@ -445,6 +451,10 @@ impl<'a, CS: ClockSource, S: Scheme, C: Command, M: Mempool<C>> ByzantineContext
     }
 
     pub fn id(&self) -> NodeID {
+        self.id.node_id
+    }
+
+    pub fn replica_id(&self) -> ReplicaID {
         self.id
     }
 

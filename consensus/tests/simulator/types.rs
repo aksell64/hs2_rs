@@ -1,11 +1,11 @@
 use crate::rng::Randomness;
 use crate::timeline::Timeline;
 use crate::viewer::NodeSnapshot;
+use bytes::Bytes;
 use hotstuff_consensus::mocks::kv::MemoryKV;
 use hotstuff_consensus::mocks::mempool::TestMempool;
 use hotstuff_consensus::mocks::scheme::{TestCommand, TestDigest, TestScheme};
 use hotstuff_consensus::mocks::timeouts::FixedPolicy;
-use hotstuff_consensus::network::network::Packet as NetworkPacket;
 use hotstuff_consensus::protocol::leaders::RoundRobin;
 use hotstuff_consensus::sm::{Effects, NodeState};
 use hotstuff_consensus::storage::ReadStorage;
@@ -21,6 +21,27 @@ use hotstuff_crypto::sign::Scheme;
 use hotstuff_types::node::NodeID;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Debug;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct ReplicaID {
+    pub node_id: NodeID,
+    pub instance: u32,
+}
+
+impl From<NodeID> for ReplicaID {
+    fn from(node_id: NodeID) -> Self {
+        Self {
+            node_id,
+            instance: 0,
+        }
+    }
+}
+
+pub struct NetworkPacket {
+    pub from: ReplicaID,
+    pub to: ReplicaID,
+    pub bytes: Bytes,
+}
 
 pub type NodeStorage = KVStorage<MemoryKV<Vec<u8>, Vec<u8>>>;
 
@@ -53,7 +74,7 @@ pub fn merge_effects<S: Scheme, C: Command, CL: Clock>(
 
 pub enum Payload<'a, S: Scheme = TestScheme, C: Command = TestCommand> {
     Message {
-        from: NodeID,
+        from: ReplicaID,
         msg: &'a ProtocolMessage<S, C>,
     },
     Sync {
@@ -62,12 +83,12 @@ pub enum Payload<'a, S: Scheme = TestScheme, C: Command = TestCommand> {
 }
 
 pub struct Packet<'a, S: Scheme = TestScheme, C: Command = TestCommand> {
-    pub to: NodeID,
+    pub to: ReplicaID,
     pub payload: Payload<'a, S, C>,
 }
 
 impl<S: Scheme, C: Command> Packet<'_, S, C> {
-    pub fn from(&self) -> Option<NodeID> {
+    pub fn from(&self) -> Option<ReplicaID> {
         match self.payload {
             Payload::Message { from, .. } => Some(from),
             Payload::Sync { .. } => None,
@@ -91,18 +112,18 @@ impl<S: Scheme, C: Command> Packet<'_, S, C> {
 
 pub enum Event {
     Start {
-        node_id: NodeID,
+        replica_id: ReplicaID,
     },
     Deliver {
         id: u64,
         packet: NetworkPacket,
     },
     Synced {
-        node_id: NodeID,
+        replica_id: ReplicaID,
         blocks: Vec<Vec<u8>>,
     },
     Timer {
-        node_id: NodeID,
+        replica_id: ReplicaID,
         timer: TimerEvent,
     },
 }
@@ -113,11 +134,11 @@ pub struct ProcessEventResult {
 }
 
 impl Event {
-    pub(super) fn node_id(&self) -> NodeID {
+    pub(super) fn replica_id(&self) -> ReplicaID {
         match self {
-            Self::Start { node_id }
-            | Self::Synced { node_id, .. }
-            | Self::Timer { node_id, .. } => *node_id,
+            Self::Start { replica_id }
+            | Self::Synced { replica_id, .. }
+            | Self::Timer { replica_id, .. } => *replica_id,
             Self::Deliver { packet, .. } => packet.to,
         }
     }
@@ -158,13 +179,14 @@ pub struct GlobalState<
     C: Command = TestCommand,
     M: Mempool<C> = TestMempool,
 > {
-    pub(super) nodes: BTreeMap<NodeID, Replica<CS, S, C, M>>,
+    pub(super) replica_ids: BTreeSet<ReplicaID>,
+    pub(super) nodes: BTreeMap<ReplicaID, Replica<CS, S, C, M>>,
     pub(super) timeline: Timeline<CS>,
-    pub(super) timers: BTreeMap<NodeID, TimerQueue<CS::Clock>>,
+    pub(super) timers: BTreeMap<ReplicaID, TimerQueue<CS::Clock>>,
     pub(super) committee_size: u32,
-    pub(super) unstarted: BTreeMap<NodeID, Replica<CS, S, C, M>>,
+    pub(super) unstarted: BTreeMap<ReplicaID, Replica<CS, S, C, M>>,
     pub(super) stable_net_delay: <<CS as ClockSource>::Clock as Clock>::Duration,
-    pub(super) commits: BTreeMap<NodeID, Vec<Commit<CS::Clock, S::Digest>>>,
+    pub(super) commits: BTreeMap<ReplicaID, Vec<Commit<CS::Clock, S::Digest>>>,
     pub(super) view_timeouts: u64,
 }
 
@@ -181,16 +203,18 @@ pub struct Context<
 }
 
 impl<CS: ClockSource, S: Scheme, C: Command, M: Mempool<C>> Context<'_, CS, S, C, M> {
-    pub fn honest_nodes(&self) -> impl Iterator<Item = NodeID> + '_ {
-        self.state.running().filter(|id| !self.is_byzantine(*id))
+    pub fn honest_nodes(&self) -> impl Iterator<Item = ReplicaID> + '_ {
+        self.state
+            .running()
+            .filter(|id| !self.is_byzantine(id.node_id))
     }
 
-    pub fn honest_unstarted(&self) -> impl Iterator<Item = NodeID> + '_ {
+    pub fn honest_unstarted(&self) -> impl Iterator<Item = ReplicaID> + '_ {
         self.state
             .unstarted
             .keys()
             .copied()
-            .filter(|id| !self.is_byzantine(*id))
+            .filter(|id| !self.is_byzantine(id.node_id))
     }
 
     pub fn is_byzantine(&self, node_id: NodeID) -> bool {
@@ -203,19 +227,19 @@ impl<CS: ClockSource, S: Scheme, C: Command, M: Mempool<C>> Context<'_, CS, S, C
 
     pub fn honest_commit_logs(
         &self,
-    ) -> impl Iterator<Item = (NodeID, &[Commit<CS::Clock, S::Digest>])> {
+    ) -> impl Iterator<Item = (ReplicaID, &[Commit<CS::Clock, S::Digest>])> {
         self.state
             .commits
             .iter()
-            .filter(|(id, _)| !self.is_byzantine(**id))
+            .filter(|(id, _)| !self.is_byzantine(id.node_id))
             .map(|(id, log)| (*id, log.as_slice()))
     }
 
-    pub fn honest_views(&self) -> impl Iterator<Item = (NodeID, View)> {
+    pub fn honest_views(&self) -> impl Iterator<Item = (ReplicaID, View)> {
         self.state
             .nodes
             .iter()
-            .filter(|(id, _)| !self.is_byzantine(**id))
+            .filter(|(id, _)| !self.is_byzantine(id.node_id))
             .map(|(id, node)| {
                 let view = ReadStorage::<S, C>::get_cur_view(node.storage());
                 (*id, view.unwrap())
@@ -236,25 +260,29 @@ impl<CS: ClockSource, S: Scheme, C: Command, M: Mempool<C>> GlobalState<CS, S, C
         self.timeline.now()
     }
 
-    pub fn running(&self) -> impl Iterator<Item = NodeID> + '_ {
+    pub fn replica_ids(&self) -> impl Iterator<Item = ReplicaID> + '_ {
+        self.replica_ids.iter().copied()
+    }
+
+    pub fn running(&self) -> impl Iterator<Item = ReplicaID> + '_ {
         self.nodes.keys().copied()
     }
 
-    pub fn replica(&self, node_id: NodeID) -> Option<&Replica<CS, S, C, M>> {
-        self.nodes.get(&node_id)
+    pub fn replica(&self, replica_id: ReplicaID) -> Option<&Replica<CS, S, C, M>> {
+        self.nodes.get(&replica_id)
     }
 
     pub fn timeline(&self) -> &Timeline<CS> {
         &self.timeline
     }
 
-    pub fn timers(&self, node_id: NodeID) -> Option<&TimerQueue<CS::Clock>> {
-        self.timers.get(&node_id)
+    pub fn timers(&self, replica_id: ReplicaID) -> Option<&TimerQueue<CS::Clock>> {
+        self.timers.get(&replica_id)
     }
 
-    pub fn committed_height(&self, node_id: NodeID) -> u64 {
+    pub fn committed_height(&self, replica_id: ReplicaID) -> u64 {
         self.commits
-            .get(&node_id)
+            .get(&replica_id)
             .and_then(|log| log.last())
             .map_or(0, |commit| commit.height)
     }
@@ -280,7 +308,7 @@ impl<CS: ClockSource, S: Scheme, C: Command, M: Mempool<C>> GlobalState<CS, S, C
 where
     CS::Clock: Debug,
 {
-    pub(super) fn stores_block(&self, id: NodeID, hash: &S::Digest) -> bool {
+    pub(super) fn stores_block(&self, id: ReplicaID, hash: &S::Digest) -> bool {
         self.nodes.get(&id).is_some_and(|replica| {
             let storage: &dyn ReadStorage<S, C> = replica.storage();
             storage
@@ -293,7 +321,7 @@ where
     pub(super) fn node_snapshots(
         &self,
         known: &[S::Digest],
-    ) -> BTreeMap<NodeID, NodeSnapshot<S::Digest>> {
+    ) -> BTreeMap<ReplicaID, NodeSnapshot<S::Digest>> {
         self.nodes
             .iter()
             .chain(&self.unstarted)
@@ -303,7 +331,7 @@ where
 
     fn node_snapshot(
         &self,
-        id: NodeID,
+        id: ReplicaID,
         replica: &Replica<CS, S, C, M>,
         known: &[S::Digest],
     ) -> NodeSnapshot<S::Digest> {

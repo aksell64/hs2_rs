@@ -1,7 +1,7 @@
-use anyhow::{Context as _, Result, bail, ensure};
 use crate::adversary::{Adversary, DeliveryPolicy, StableDelay};
 use crate::simulator::Simulator;
-use crate::types::{Context, GlobalState, ManualClock, NodeStorage};
+use crate::types::{Context, GlobalState, ManualClock, NodeStorage, ReplicaID};
+use anyhow::{Context as _, Result, bail, ensure};
 use hotstuff_consensus::mocks::mempool::TestMempool;
 use hotstuff_consensus::mocks::scheme::{TestCommand, TestScheme};
 use hotstuff_consensus::types::block::Command;
@@ -9,7 +9,6 @@ use hotstuff_consensus::types::crypto::Notary;
 use hotstuff_consensus::types::genesis::GenesisConfig;
 use hotstuff_consensus::types::mempool::Mempool;
 use hotstuff_crypto::sign::Scheme;
-use hotstuff_types::node::NodeID;
 use std::fmt::Debug;
 
 type Invariant<CS, S, C, M> = Box<dyn FnMut(&Context<'_, CS, S, C, M>) -> Result<()>>;
@@ -95,13 +94,13 @@ where
         Self { sim }
     }
 
-    pub fn stop_node(&mut self, node_id: NodeID) -> Result<NodeStorage> {
-        self.sim.stop_node(node_id)
+    pub fn stop_node(&mut self, replica_id: ReplicaID) -> Result<NodeStorage> {
+        self.sim.stop_node(replica_id)
     }
 
     pub fn recover_node_with<DP: DeliveryPolicy<CS, S, C, M>>(
         &mut self,
-        node_id: NodeID,
+        replica_id: ReplicaID,
         storage: NodeStorage,
         notary: Notary<S>,
         mempool: M,
@@ -109,7 +108,7 @@ where
         env: &mut Env<CS, DP, S, C, M>,
     ) -> Result<()> {
         self.sim.recover_node_with(
-            node_id,
+            replica_id,
             storage,
             notary,
             mempool,
@@ -161,11 +160,21 @@ where
         until: Option<CS::Clock>,
     ) -> Result<()> {
         let committee_size = self.sim.state().committee_size();
-        env.adversary
-            .prepare_behaviors(committee_size, &self.sim.rng)?;
+        for id in self.sim.state().replica_ids().filter(|id| id.instance > 0) {
+            ensure!(
+                env.adversary.byzantine_nodes.contains(&id.node_id),
+                "{:?} has twins but is not declared Byzantine",
+                id.node_id
+            );
+        }
+        env.adversary.prepare_behaviors(
+            committee_size,
+            self.sim.state().replica_ids(),
+            &self.sim.rng,
+        )?;
         for id in env.adversary.behaviors.keys() {
             ensure!(
-                u32::from(*id) < committee_size,
+                u32::from(id.node_id) < committee_size,
                 "{id:?} has a behavior but is outside the committee"
             );
         }
@@ -222,12 +231,12 @@ where
 {
     pub fn recover_node<DP: DeliveryPolicy<CS>>(
         &mut self,
-        node_id: NodeID,
+        replica_id: ReplicaID,
         storage: NodeStorage,
         env: &mut Env<CS, DP>,
     ) -> Result<()> {
         self.sim
-            .recover_node(node_id, storage, &mut env.adversary)?;
+            .recover_node(replica_id, storage, &mut env.adversary)?;
         self.check(env)
     }
 }
