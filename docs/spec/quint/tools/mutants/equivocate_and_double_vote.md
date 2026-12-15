@@ -18,7 +18,7 @@ Status: success.
          val result = state_machine_no_change(proposed.sm, kv, proposed.generator)
 -        add_net_msg(All, ProposalMsg(proposal), result)
 +        if (is_byzantine(d.pacemaker.id))
-+          val generated = generate_block(result.generator, proposal.block.parent, proposal.block.justify, proposal.block.height)
++          val generated = generate_next_block(result.generator, proposal.block.parent, proposal.block.justify, proposal.block.height)
 +          val other = proposal.with("block", generated.block)
 +          val consensus = result.sm.consensus
 +          val counted = result.with("generator", generated.generator)

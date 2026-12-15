@@ -1,15 +1,16 @@
+use crate::progress::SeedProgress;
 use crate::rng::{Randomness, SplitMix64};
 use crate::simulator::Simulator;
 use crate::trace::{Trace, record_violation, replica, with_name};
 use crate::types::{Context, GlobalState, ManualClock, Replica, ReplicaID};
 use anyhow::{Context as _, Result, bail, ensure};
+use hotstuff_consensus::executor::Executor;
 use hotstuff_consensus::mocks::genesis::genesis_config;
 use hotstuff_consensus::mocks::kv::MemoryKV;
 use hotstuff_consensus::mocks::mempool::TestMempool;
 use hotstuff_consensus::mocks::scheme::{TestCommand, TestScheme};
 use hotstuff_consensus::mocks::timeouts::FixedPolicy;
 use hotstuff_consensus::protocol::leaders::RoundRobin;
-use hotstuff_consensus::executor::Executor;
 use hotstuff_consensus::storage::ReadStorage;
 use hotstuff_consensus::storage::kv_storage::KVStorage;
 use hotstuff_consensus::types::View;
@@ -235,10 +236,6 @@ impl Setup {
             nodes,
             starts,
             self.delay,
-            FixedPolicy {
-                view_timeout: self.view_timeout,
-                lock_timeout: self.lock_timeout,
-            },
             self.rng.clone(),
             trace,
         ))
@@ -338,8 +335,11 @@ pub fn replay(seed: u64, scenario: impl FnOnce(u64, bool) -> Result<()>) -> Resu
 }
 
 pub fn for_each_seed(seeds: &[u64], test: impl Fn(u64, bool) -> Result<()>) -> Result<()> {
-    for &seed in seeds {
+    let path = std::env::var_os("DST_CHECKPOINT").map(std::path::PathBuf::from);
+    let mut progress = SeedProgress::new(std::any::type_name_of_val(&test), seeds, path)?;
+    for &seed in &seeds[progress.completed()..] {
         if let Err(err) = test(seed, false) {
+            progress.failed(seed)?;
             let Err(rerun) = test(seed, true) else {
                 bail!(
                     "seed {seed} failed, then passed when rerun with a trace: the simulation is not deterministic"
@@ -348,6 +348,7 @@ pub fn for_each_seed(seeds: &[u64], test: impl Fn(u64, bool) -> Result<()>) -> R
             record_violation(&format!("{rerun:#}"))?;
             return Err(err.context(format!("seed {seed}")));
         }
+        progress.passed()?;
     }
     Ok(())
 }

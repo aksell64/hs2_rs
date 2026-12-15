@@ -1,15 +1,14 @@
-use crate::dsl::{NodeSelector, VirtualClock};
+use crate::delivery::{DeliveryPolicy, StableDelay};
+use crate::dsl::NodeSelector;
 use crate::rng::Randomness;
-use crate::types::{
-    Context, Duration, GlobalState, NodeEffects, Packet, Replica, ReplicaID, no_effects,
-};
+use crate::types::{Context, GlobalState, NodeEffects, Replica, ReplicaID, no_effects};
 use anyhow::{Result, ensure};
+use hotstuff_consensus::executor::Effects;
 use hotstuff_consensus::mocks::kv::MemoryKV;
 use hotstuff_consensus::mocks::mempool::TestMempool;
 use hotstuff_consensus::mocks::scheme::{TestCommand, TestScheme};
 use hotstuff_consensus::protocol::sm::{StateMachine, StateMachineInput};
 use hotstuff_consensus::protocol::traits;
-use hotstuff_consensus::executor::Effects;
 use hotstuff_consensus::storage::kv_storage::KVStorage;
 use hotstuff_consensus::types::block::Command;
 use hotstuff_consensus::types::clock::ClockSource;
@@ -154,192 +153,6 @@ impl<CS: ClockSource, S: Scheme, C: Command, M: Mempool<C>, D: DeliveryPolicy<CS
             }
         }
         Ok(())
-    }
-}
-
-pub type Ctx<'a, S = TestScheme, C = TestCommand, M = TestMempool> =
-    DeliveryContext<'a, VirtualClock, S, C, M>;
-
-pub struct DeliveryContext<
-    'a,
-    CS: ClockSource,
-    S: Scheme = TestScheme,
-    C: Command = TestCommand,
-    M: Mempool<C> = TestMempool,
-> {
-    pub now: CS::Clock,
-    pub state: &'a GlobalState<CS, S, C, M>,
-}
-
-pub trait DeliveryPolicy<
-    CS: ClockSource,
-    S: Scheme = TestScheme,
-    C: Command = TestCommand,
-    M: Mempool<C> = TestMempool,
->
-{
-    fn route(
-        &mut self,
-        context: &DeliveryContext<CS, S, C, M>,
-        packet: &Packet<S, C>,
-    ) -> Duration<CS>;
-}
-
-impl<CS, S, C, M, F> DeliveryPolicy<CS, S, C, M> for F
-where
-    CS: ClockSource,
-    S: Scheme,
-    C: Command,
-    M: Mempool<C>,
-    F: FnMut(&DeliveryContext<CS, S, C, M>, &Packet<S, C>) -> Duration<CS>,
-{
-    fn route(
-        &mut self,
-        context: &DeliveryContext<CS, S, C, M>,
-        packet: &Packet<S, C>,
-    ) -> Duration<CS> {
-        self(context, packet)
-    }
-}
-
-pub struct FixedDelay<D> {
-    pub delay: D,
-}
-
-impl<CS: ClockSource, S: Scheme, C: Command, M: Mempool<C>> DeliveryPolicy<CS, S, C, M>
-    for FixedDelay<Duration<CS>>
-{
-    fn route(&mut self, _: &DeliveryContext<CS, S, C, M>, _: &Packet<S, C>) -> Duration<CS> {
-        self.delay
-    }
-}
-
-pub struct StableDelay;
-
-impl<CS: ClockSource, S: Scheme, C: Command, M: Mempool<C>> DeliveryPolicy<CS, S, C, M>
-    for StableDelay
-{
-    fn route(&mut self, context: &DeliveryContext<CS, S, C, M>, _: &Packet<S, C>) -> Duration<CS> {
-        context.state.stable_net_delay()
-    }
-}
-
-pub fn fixed(delay: u64) -> FixedDelay<u64> {
-    FixedDelay { delay }
-}
-
-pub struct Uniform {
-    lo: u64,
-    hi: u64,
-    rng: Randomness,
-}
-
-pub fn uniform(lo: u64, hi: u64, rng: Randomness) -> Uniform {
-    Uniform { lo, hi, rng }
-}
-
-impl<S: Scheme, C: Command, M: Mempool<C>> DeliveryPolicy<VirtualClock, S, C, M> for Uniform {
-    fn route(&mut self, _: &Ctx<S, C, M>, _: &Packet<S, C>) -> Duration<VirtualClock> {
-        self.rng.range(self.lo, self.hi)
-    }
-}
-
-pub struct UntilGst<P> {
-    gst: u64,
-    delta: u64,
-    before: P,
-}
-
-pub fn until_gst<P>(gst: u64, delta: u64, before: P) -> UntilGst<P> {
-    UntilGst { gst, delta, before }
-}
-
-impl<S: Scheme, C: Command, M: Mempool<C>, P: DeliveryPolicy<VirtualClock, S, C, M>>
-    DeliveryPolicy<VirtualClock, S, C, M> for UntilGst<P>
-{
-    fn route(&mut self, context: &Ctx<S, C, M>, packet: &Packet<S, C>) -> Duration<VirtualClock> {
-        if context.now >= self.gst {
-            return self.delta;
-        }
-        let cap = self.gst + self.delta - context.now;
-        self.before.route(context, packet).min(cap)
-    }
-}
-
-pub struct Partition {
-    groups: Vec<BTreeSet<ReplicaID>>,
-    heal: u64,
-    delay: u64,
-}
-
-pub fn partition<const N: usize>(groups: [&[ReplicaID]; N], heal: u64, delay: u64) -> Partition {
-    Partition {
-        groups: groups
-            .iter()
-            .map(|group| group.iter().copied().collect())
-            .collect(),
-        heal,
-        delay,
-    }
-}
-
-pub fn isolate_node_from_all(node: u32, heal: u64, delay: u64) -> Partition {
-    partition([&[ReplicaID::from(NodeID(node))]], heal, delay)
-}
-
-impl Partition {
-    fn group_of(&self, id: ReplicaID) -> Option<usize> {
-        self.groups.iter().position(|group| group.contains(&id))
-    }
-}
-
-impl<S: Scheme, C: Command, M: Mempool<C>> DeliveryPolicy<VirtualClock, S, C, M> for Partition {
-    fn route(&mut self, context: &Ctx<S, C, M>, packet: &Packet<S, C>) -> Duration<VirtualClock> {
-        let split = packet
-            .from()
-            .is_some_and(|from| self.group_of(from) != self.group_of(packet.to));
-        if split && context.now < self.heal {
-            self.heal - context.now + self.delay
-        } else {
-            self.delay
-        }
-    }
-}
-
-pub struct When<F, A, B> {
-    pred: F,
-    then: A,
-    otherwise: B,
-}
-
-pub fn when<S: Scheme, C: Command, M: Mempool<C>, F, A, B>(
-    pred: F,
-    then: A,
-    otherwise: B,
-) -> When<F, A, B>
-where
-    F: FnMut(&Ctx<S, C, M>, &Packet<S, C>) -> bool,
-{
-    When {
-        pred,
-        then,
-        otherwise,
-    }
-}
-
-impl<S: Scheme, C: Command, M: Mempool<C>, F, A, B> DeliveryPolicy<VirtualClock, S, C, M>
-    for When<F, A, B>
-where
-    F: FnMut(&Ctx<S, C, M>, &Packet<S, C>) -> bool,
-    A: DeliveryPolicy<VirtualClock, S, C, M>,
-    B: DeliveryPolicy<VirtualClock, S, C, M>,
-{
-    fn route(&mut self, context: &Ctx<S, C, M>, packet: &Packet<S, C>) -> Duration<VirtualClock> {
-        if (self.pred)(context, packet) {
-            self.then.route(context, packet)
-        } else {
-            self.otherwise.route(context, packet)
-        }
     }
 }
 

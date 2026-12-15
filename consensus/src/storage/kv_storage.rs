@@ -33,6 +33,7 @@ const NEXT_INPUT_ID: u8 = 21;
 const INPUT_BY_VIEW: u8 = 22;
 const INPUT_BY_BLOCK: u8 = 23;
 const LAST_EFFECTS: u8 = 24;
+const PENDING_PROPOSAL_VIEW: u8 = 25;
 
 fn key(tag: u8, suffix: &[u8]) -> Vec<u8> {
     let mut key = Vec::with_capacity(1 + suffix.len());
@@ -212,6 +213,10 @@ where
 
     fn get_proposed_view(&self) -> Result<View, KVError> {
         self.get_or_missing(key(PROPOSED_VIEW, &[]))
+    }
+
+    fn get_pending_proposal_view(&self) -> Result<Option<View>, KVError> {
+        self.get(key(PENDING_PROPOSAL_VIEW, &[]))
     }
 
     fn get_scheduled_epoch(&self) -> Result<Option<View>, KVError> {
@@ -401,6 +406,16 @@ where
 
     fn update_proposed_view(&mut self, view: View) -> Result<(), KVError> {
         self.put(key(PROPOSED_VIEW, &[]), view)
+    }
+
+    fn update_pending_proposal_view(&mut self, view: Option<View>) -> Result<(), KVError> {
+        match view {
+            Some(view) => self.put(key(PENDING_PROPOSAL_VIEW, &[]), view),
+            None => {
+                self.0.remove(key(PENDING_PROPOSAL_VIEW, &[]));
+                Ok(())
+            }
+        }
     }
 
     fn update_scheduled_epoch(&mut self, epoch: View) -> Result<(), KVError> {

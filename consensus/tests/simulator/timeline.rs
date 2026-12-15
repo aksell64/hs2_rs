@@ -64,6 +64,15 @@ impl<CS: ClockSource> Timeline<CS> {
         }
     }
 
+    pub fn start_time(&self, replica_id: ReplicaID) -> Option<CS::Clock> {
+        self.queue.iter().find_map(|(&at, events)| {
+            events
+                .iter()
+                .any(|event| matches!(event, Event::Start { replica_id: id } if *id == replica_id))
+                .then_some(at)
+        })
+    }
+
     pub fn take_start(&mut self, replica_id: ReplicaID) -> Option<Event> {
         let mut starts = self.queue.iter().flat_map(|(&at, events)| {
             events

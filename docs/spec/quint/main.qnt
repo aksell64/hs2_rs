@@ -179,7 +179,7 @@ module main {
     val updated_generator = match packet.msg {
       | ProposalMsg(proposal) =>
         if (proposal.block.hash == block_generator.next_hash)
-          generate_block(block_generator, proposal.block.parent, proposal.block.justify, proposal.block.height).generator
+          generate_next_block(block_generator, proposal.block.parent, proposal.block.justify, proposal.block.height).generator
         else
           block_generator
       | _ => block_generator

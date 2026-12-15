@@ -17,12 +17,14 @@ module sm {
   | ViewTimerFired(View)
   | LockTimerFired(View)
   | BlockSynced(Block)
+  | NewCmd({ view: View, cmd: int })
 
   type StateMachine = {
     consensus: Consensus,
     pacemaker: Pacemaker,
     collector: Collector,
     keeper: InputKeeper[StateMachineInput],
+    pending_proposal_view: Option[View],
   }
 
   type StateMachineResult = {
@@ -32,6 +34,7 @@ module sm {
     timers: List[TimerCommand],
     replay: List[StateMachineInput],
     sync: List[Hash],
+    request_cmd: Option[View],
     generator: BlockGenerator,
   }
 
@@ -41,6 +44,7 @@ module sm {
       pacemaker: init_pacemaker(id, genesis_qc),
       collector: init_collector,
       keeper: init_keeper,
+      pending_proposal_view: None,
     }
 
   pure def apply_state_machine(d: StateMachine, kv: KVStorage, input: StateMachineInput, generator: BlockGenerator): StateMachineResult =
@@ -54,10 +58,11 @@ module sm {
       | ViewTimerFired(v) => on_view_timer_fired(d, kv, v, generator)
       | LockTimerFired(v) => on_lock_timer_fired(d, kv, v, generator)
       | BlockSynced(block) => handle_block_synced(d, kv, block, generator)
+      | NewCmd(request) => on_command(d, kv, request.view, request.cmd, generator)
     }
 
   pure def state_machine_no_change(d: StateMachine, kv: KVStorage, generator: BlockGenerator): StateMachineResult =
-    { sm: d, kv: kv, net: [], timers: [], replay: [], sync: [], generator: generator }
+    { sm: d, kv: kv, net: [], timers: [], replay: [], sync: [], request_cmd: None, generator: generator }
 
   pure def merge_results(first: StateMachineResult, second: StateMachineResult): StateMachineResult =
     {
@@ -67,6 +72,10 @@ module sm {
       timers: first.timers.concat(second.timers),
       replay: first.replay.concat(second.replay),
       sync: first.sync.concat(second.sync),
+      request_cmd: match second.request_cmd {
+        | Some(view) => Some(view)
+        | None => if (second.sm.pending_proposal_view == first.request_cmd) first.request_cmd else None
+      },
       generator: second.generator,
     }
 
@@ -90,7 +99,11 @@ module sm {
 
   pure def call_pacemaker(d: StateMachine, input: PacemakerInput): { sm: StateMachine, effects: List[Effect], out: PacemakerOutput } =
     val r = apply_pacemaker(d.pacemaker, input)
-    { sm: d.with("pacemaker", r.pacemaker), effects: r.effects, out: r.out }
+    val pending = match d.pending_proposal_view {
+      | Some(view) => if (view == r.pacemaker.cur_view) Some(view) else None
+      | None => None
+    }
+    { sm: d.with("pacemaker", r.pacemaker).with("pending_proposal_view", pending), effects: r.effects, out: r.out }
 
   pure def handle_pacemaker_result(
       kv: KVStorage,
@@ -101,8 +114,13 @@ module sm {
     match called.out {
       | ProposeNow(view) =>
         val released = release_view_inputs(applied, view)
-        val proposed = on_propose_request(released.sm, released.kv, view, released.generator)
-        merge_results(released, proposed)
+        if (view == released.sm.pacemaker.cur_view
+            and view > released.sm.consensus.proposed_view
+            and released.sm.pending_proposal_view != Some(view))
+          released.with("sm", released.sm.with("pending_proposal_view", Some(view)))
+            .with("request_cmd", Some(view))
+        else
+          released
       | ViewAdvanced(view) => release_view_inputs(applied, view)
       | NoPacemakerOutput => applied
     }
@@ -224,8 +242,18 @@ module sm {
         | _ => state_machine_no_change(collected, kv, generator)
       }
 
-  pure def on_propose_request(d: StateMachine, kv: KVStorage, view: View, generator: BlockGenerator): StateMachineResult =
-    val proposed = call_consensus(d, kv, MakeProposal(view), generator)
+  pure def on_command(d: StateMachine, kv: KVStorage, view: View, cmd: int, generator: BlockGenerator): StateMachineResult =
+    if (d.pending_proposal_view != Some(view))
+      state_machine_no_change(d, kv, generator)
+    else
+      val cleared = d.with("pending_proposal_view", None)
+      if (view != d.pacemaker.cur_view or view <= d.consensus.proposed_view or not(d.pacemaker.is_leader(view)))
+        state_machine_no_change(cleared, kv, generator)
+      else
+        on_propose_request(cleared, kv, view, cmd, generator)
+
+  pure def on_propose_request(d: StateMachine, kv: KVStorage, view: View, cmd: int, generator: BlockGenerator): StateMachineResult =
+    val proposed = call_consensus(d, kv, MakeProposal({ view: view, cmd: cmd }), generator)
     match proposed.out {
       | Propose(proposal) =>
         val result = state_machine_no_change(proposed.sm, kv, proposed.generator)

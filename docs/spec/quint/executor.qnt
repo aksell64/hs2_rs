@@ -86,13 +86,22 @@ module executor {
         val res = apply_state_machine(popped.state.sm, popped.state.kv, input, generator)
         val updated = popped.state.with("sm", res.sm).with("kv", res.kv)
         val replayed = res.replay.foldl(updated, push_to_queue_front)
-        val applied_state = res.timers.foldl(replayed, apply_timer)
+        val requested = match res.request_cmd {
+          | None => { state: replayed, generator: res.generator }
+          | Some(view) =>
+            val command = generate_command(res.generator)
+            {
+              state: push_to_queue_front(replayed, NewCmd({ view: view, cmd: command.cmd })),
+              generator: command.generator,
+            }
+        }
+        val applied_state = res.timers.foldl(requested.state, apply_timer)
         val applied_network = res.net.foldl(net, (acc_net, env) => send(acc_net, state.node_id, env.to, env.msg))
         {
           state: applied_state,
           net: applied_network,
           sync: res.sync,
-          generator: res.generator,
+          generator: requested.generator,
         }
       | None => { state: popped.state, net: net, sync: [], generator: generator }
     }

@@ -1,13 +1,14 @@
 use crate::rng::Randomness;
 use crate::timeline::Timeline;
 use crate::viewer::NodeSnapshot;
+use anyhow::Result;
 use bytes::Bytes;
+use hotstuff_consensus::executor::{Effects, Executor};
 use hotstuff_consensus::mocks::kv::MemoryKV;
 use hotstuff_consensus::mocks::mempool::TestMempool;
 use hotstuff_consensus::mocks::scheme::{TestCommand, TestDigest, TestScheme};
 use hotstuff_consensus::mocks::timeouts::FixedPolicy;
 use hotstuff_consensus::protocol::leaders::RoundRobin;
-use hotstuff_consensus::executor::{Effects, Executor};
 use hotstuff_consensus::storage::ReadStorage;
 use hotstuff_consensus::storage::kv_storage::KVStorage;
 use hotstuff_consensus::timer::queue::TimerQueue;
@@ -52,6 +53,12 @@ pub type NodeEffects<CS, S = TestScheme, C = TestCommand> =
     Effects<S, C, <CS as ClockSource>::Clock>;
 
 pub type Duration<CS> = <<CS as ClockSource>::Clock as Clock>::Duration;
+
+pub(super) struct ScheduledRecovery<CS: ClockSource, S: Scheme, C: Command, M: Mempool<C>> {
+    pub stop_at: CS::Clock,
+    pub factory:
+        Box<dyn FnOnce(NodeStorage, CS) -> Result<(Replica<CS, S, C, M>, NodeEffects<CS, S, C>)>>,
+}
 
 pub fn no_effects<S: Scheme, C: Command, CL: Clock>() -> Effects<S, C, CL> {
     Effects {
@@ -114,6 +121,12 @@ pub enum Event {
     Start {
         replica_id: ReplicaID,
     },
+    Stop {
+        replica_id: ReplicaID,
+    },
+    Recover {
+        replica_id: ReplicaID,
+    },
     Deliver {
         id: u64,
         packet: NetworkPacket,
@@ -128,15 +141,18 @@ pub enum Event {
     },
 }
 
-pub struct ProcessEventResult {
+pub struct ProcessEventResult<CS: ClockSource, S: Scheme = TestScheme, C: Command = TestCommand> {
     pub(super) label: Option<String>,
     pub(super) synced: Option<(usize, usize)>,
+    pub(super) effects: NodeEffects<CS, S, C>,
 }
 
 impl Event {
     pub(super) fn replica_id(&self) -> ReplicaID {
         match self {
             Self::Start { replica_id }
+            | Self::Stop { replica_id }
+            | Self::Recover { replica_id }
             | Self::Synced { replica_id, .. }
             | Self::Timer { replica_id, .. } => *replica_id,
             Self::Deliver { packet, .. } => packet.to,
@@ -146,6 +162,8 @@ impl Event {
     pub(super) fn action(&self) -> &'static str {
         match self {
             Event::Start { .. } => "start",
+            Event::Stop { .. } => "stop",
+            Event::Recover { .. } => "recover",
             Event::Deliver { .. } => "deliver",
             Event::Synced { .. } => "synced",
             Event::Timer { timer, .. } => match timer {

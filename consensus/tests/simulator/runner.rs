@@ -1,12 +1,13 @@
-use crate::adversary::{Adversary, DeliveryPolicy, StableDelay};
+use crate::adversary::Adversary;
+use crate::delivery::{DeliveryPolicy, StableDelay};
 use crate::simulator::Simulator;
-use crate::types::{Context, GlobalState, ManualClock, NodeStorage, ReplicaID};
+use crate::types::{
+    Context, GlobalState, ManualClock, NodeEffects, NodeStorage, Replica, ReplicaID,
+};
 use anyhow::{Context as _, Result, bail, ensure};
 use hotstuff_consensus::mocks::mempool::TestMempool;
 use hotstuff_consensus::mocks::scheme::{TestCommand, TestScheme};
 use hotstuff_consensus::types::block::Command;
-use hotstuff_consensus::types::crypto::Notary;
-use hotstuff_consensus::types::genesis::GenesisConfig;
 use hotstuff_consensus::types::mempool::Mempool;
 use hotstuff_crypto::sign::Scheme;
 use std::fmt::Debug;
@@ -94,28 +95,16 @@ where
         Self { sim }
     }
 
-    pub fn stop_node(&mut self, replica_id: ReplicaID) -> Result<NodeStorage> {
-        self.sim.stop_node(replica_id)
-    }
-
-    pub fn recover_node_with<DP: DeliveryPolicy<CS, S, C, M>>(
+    pub fn schedule_restart(
         &mut self,
         replica_id: ReplicaID,
-        storage: NodeStorage,
-        notary: Notary<S>,
-        mempool: M,
-        genesis: GenesisConfig<S, C>,
-        env: &mut Env<CS, DP, S, C, M>,
+        stop_at: CS::Clock,
+        recover_at: CS::Clock,
+        factory: impl FnOnce(NodeStorage, CS) -> Result<(Replica<CS, S, C, M>, NodeEffects<CS, S, C>)>
+        + 'static,
     ) -> Result<()> {
-        self.sim.recover_node_with(
-            replica_id,
-            storage,
-            notary,
-            mempool,
-            genesis,
-            &mut env.adversary,
-        )?;
-        self.check(env)
+        self.sim
+            .schedule_restart(replica_id, stop_at, recover_at, factory)
     }
 
     pub fn note(&mut self, note: String) {
@@ -222,21 +211,5 @@ where
                 .with_context(|| format!("invariant violated at {:?}", context.state.now()))?;
         }
         Ok(())
-    }
-}
-
-impl<CS: ManualClock> Runner<CS>
-where
-    CS::Clock: Debug,
-{
-    pub fn recover_node<DP: DeliveryPolicy<CS>>(
-        &mut self,
-        replica_id: ReplicaID,
-        storage: NodeStorage,
-        env: &mut Env<CS, DP>,
-    ) -> Result<()> {
-        self.sim
-            .recover_node(replica_id, storage, &mut env.adversary)?;
-        self.check(env)
     }
 }

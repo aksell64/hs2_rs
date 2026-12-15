@@ -25,6 +25,7 @@ pub trait Pacemaker<S: Scheme> {
     fn apply<C: Command, DB: ReadWriteStorage<S, C>>(
         &mut self,
         storage: &mut DB,
+        now: Self::Clock,
         event: PacemakerInput<S>,
     ) -> Result<PacemakerResult<S, C, Self::Clock>, KVError>;
 

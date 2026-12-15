@@ -1,27 +1,34 @@
 use super::adversary::*;
 use super::byzantine_behaivors::{
-    equivocation_proxy, non_monotonic_proxy, silent_proxy, tail_fork_proxy,
+    epoch_qc_to_one_proxy, equivocation_proxy, no_epoch_qc_broadcast_proxy, non_monotonic_proxy,
+    silent_proxy, tail_fork_proxy,
 };
+use super::delivery::*;
 use super::dsl::*;
 use super::invariants::*;
 use super::rng::Randomness;
 use super::runner::{Env, Runner};
-use super::types::{Packet, Payload, ReplicaID};
+use super::types::{NodeEffects, NodeStorage, Packet, Payload, Replica, ReplicaID};
 use anyhow::{Context as _, Result, ensure};
+use hotstuff_consensus::executor::Executor;
+use hotstuff_consensus::mocks::genesis::genesis_config;
+use hotstuff_consensus::mocks::mempool::TestMempool;
 use hotstuff_consensus::mocks::scheme::{TestCommand, TestScheme};
 use hotstuff_consensus::mocks::timeouts::FixedPolicy;
 use hotstuff_consensus::protocol::leaders::{LeaderPolicy, RoundRobin};
 use hotstuff_consensus::storage::ReadStorage;
+use hotstuff_consensus::types::crypto::Notary;
 use hotstuff_types::node::NodeID;
 use std::cell::Cell;
 use std::rc::Rc;
+use std::sync::Arc;
 
 const VERBOSE: bool = false;
 
 #[test]
 fn replay_seed() -> Result<()> {
-    let seed = 1376047183295895511;
-    replay(seed, recovery)
+    let seed = 4719483656716592003;
+    replay(seed, no_epoch_qc_broadcast)
 }
 
 #[test]
@@ -60,7 +67,12 @@ fn equivocation(seed: u64, verbose: bool) -> Result<()> {
             proxy
         });
 
-    let delivery = until_gst(gst, delta, uniform(1, 100 * delta, rnd.clone()));
+    let delivery = until_gst(
+        gst,
+        delta,
+        uniform(1, 100 * delta, rnd.clone()),
+        rnd.clone(),
+    );
 
     let mut runner = Runner::new(setup);
 
@@ -142,10 +154,72 @@ fn twins(seed: u64, verbose: bool) -> Result<()> {
         setup = setup.twins(id, extra + 1);
     }
 
-    let delivery = until_gst(gst, delta, uniform(1, 100 * delta, rnd.clone()));
-    let mut runner = Runner::new(setup.build()?);
+    let sim = setup.build()?;
+    let network_seed = rnd.rand();
+    let network_rng = Randomness::new(network_seed);
+    let phase_count = network_rng.range(1, gst.min(16)) as u32;
+    let delivery = chaos(
+        gst,
+        delta,
+        phase_count,
+        sim.state().replica_ids(),
+        network_rng.clone(),
+    );
+    let crash_candidates: Vec<_> = sim
+        .state()
+        .replica_ids()
+        .filter(|id| byzantines.contains(&u32::from(id.node_id)))
+        .filter_map(|id| {
+            let start_at = sim.state().timeline().start_time(id)?;
+            (start_at < gst).then_some((id, start_at))
+        })
+        .collect();
+    let recovery_deadline = gst + 2 * epoch_duration;
+    let restarts: Vec<_> = rnd
+        .sample_range(crash_candidates.len() as u32, f)
+        .into_iter()
+        .map(|index| {
+            let (id, start_at) = crash_candidates[index as usize];
+            let stop_at = rnd.range(start_at + 1, gst);
+            let recover_at = rnd.range(stop_at + 1, recovery_deadline);
+            (id, stop_at, recover_at)
+        })
+        .collect();
+    let mut runner = Runner::new(sim);
+    for &(id, stop_at, recover_at) in &restarts {
+        runner.schedule_restart(
+            id,
+            stop_at,
+            recover_at,
+            recovery_factory(
+                n,
+                id,
+                FixedPolicy {
+                    view_timeout,
+                    lock_timeout,
+                },
+            ),
+        )?;
+    }
+    runner.note(format!(
+        "restarts = {restarts:?}, recovery deadline = {recovery_deadline}"
+    ));
+    runner.note(format!(
+        "network seed = {network_seed}, network phases = {}",
+        delivery.phases().len()
+    ));
+    if verbose {
+        for phase in delivery.phases() {
+            runner.mark(phase.start, &phase.label());
+        }
+    }
     let mut env = Env::new()
-        .adversary(Adversary::new(byzantines).delivery(delivery))
+        .adversary(Adversary::new(byzantines).delivery(until_gst(
+            gst,
+            delta,
+            delivery,
+            network_rng,
+        )))
         .invariant(safety());
     runner.note(format!(
         "f = {f}, additional twins = {twins:?}, gst = {gst}"
@@ -207,7 +281,119 @@ fn twins(seed: u64, verbose: bool) -> Result<()> {
         runner.state().now(),
         &format!("all honest left epoch {epoch_view}"),
     );
+    env = env
+        .stop_cond(move |ctx| {
+            restarts
+                .iter()
+                .all(|(id, _, _)| ctx.state.replica(*id).is_some())
+        })
+        .deadline(recovery_deadline);
+    runner.run(&mut env).with_context(|| {
+        format!("not all Byzantine replicas recovered under twins, seed = {seed}")
+    })?;
     Ok(())
+}
+
+#[test]
+#[should_panic(expected = "no progress without QC broadcasts")]
+fn no_epoch_qc_broadcast_test() {
+    for_each_seed(&random_seeds(4_000_000), no_epoch_qc_broadcast).unwrap();
+}
+
+fn no_epoch_qc_broadcast(seed: u64, verbose: bool) -> Result<()> {
+    let rnd = Randomness::new(seed);
+    let n = 4;
+    let delta = rnd.range(5, 300);
+    let blocksync_delta = delta;
+    let d = delta + blocksync_delta;
+    let lock_timeout = rnd.range(3 * d + 1, 5 * d);
+    let view_timeout = rnd.range(lock_timeout + 7 * d + 1, lock_timeout + 10 * d);
+    let leaders = RoundRobin::new(n);
+    let epoch_duration = leaders.epoch_length() * view_timeout;
+    let gst = rnd.range(1, 10 * epoch_duration);
+
+    let recipient = NodeID(rnd.range(1, u64::from(n - 1)) as u32);
+    let sim = setup(n, delta, view_timeout, lock_timeout)
+        .rng(rnd.clone())
+        .verbose(verbose)
+        .start_in_interval(&rnd, 1, 10 * delta)
+        .build()?;
+    let network_seed = rnd.rand();
+    let network_rng = Randomness::new(network_seed);
+    let phase_count = network_rng.range(1, gst.min(16)) as u32;
+    let delivery = chaos(
+        gst,
+        delta,
+        phase_count,
+        sim.state().replica_ids(),
+        network_rng.clone(),
+    );
+    let mut runner = Runner::new(sim);
+    runner.note(format!(
+        "f = 1, gst = {gst}, QC recipient = {recipient:?}, \
+         network seed = {network_seed}, network phases = {}",
+        delivery.phases().len()
+    ));
+    if verbose {
+        for phase in delivery.phases() {
+            runner.mark(phase.start, &phase.label());
+        }
+    }
+
+    let adversary = Adversary::new([0])
+        .mutate_node(NodeSelector::All, no_epoch_qc_broadcast_proxy)
+        .byzantine_node(NodeSelector::Id(NodeID(0)), move || {
+            let mut proxy = epoch_qc_to_one_proxy(recipient);
+            proxy.activate_when = Box::new(move |ctx| ctx.state.now() >= gst);
+            proxy
+        });
+    let mut env = Env::new()
+        .adversary(adversary.delivery(until_gst(gst, delta, delivery, network_rng)))
+        .invariant(safety());
+    runner.mark(gst, "GST");
+    runner.run_until(gst, &mut env)?;
+
+    if runner.context(&env).honest_unstarted().count() > 0 {
+        env = env
+            .stop_cond(|ctx| ctx.honest_unstarted().count() == 0)
+            .deadline(gst.max(10 * delta));
+        runner.run(&mut env)?;
+    }
+
+    let ctx = runner.context(&env);
+    let epoch_view = leaders.epoch_end(max_view(&ctx)) + 1;
+    let smallest_view = min_view(&ctx);
+    let epochs_to_wait = (epoch_view - leaders.epoch_start(smallest_view)) / leaders.epoch_length();
+    let epoch_deadline = runner.state().now() + epochs_to_wait * (epoch_duration + 2 * d);
+    env = env
+        .stop_cond(move |ctx| max_view(ctx) >= epoch_view)
+        .deadline(epoch_deadline);
+    runner.run(&mut env).with_context(|| {
+        format!(
+            "no entry into epoch {epoch_view} without QC broadcasts by {epoch_deadline}, seed = {seed}"
+        )
+    })?;
+
+    let epoch_entered_at = runner.state().now();
+    let height_before = max_committed_height(&runner.context(&env));
+    let commit_deadline = epoch_entered_at + epoch_duration + 2 * d;
+    runner.mark(
+        epoch_entered_at,
+        &format!("first honest in epoch {epoch_view}"),
+    );
+    runner.note(format!(
+        "epoch_view = {epoch_view}, height_before = {height_before}, \
+         commit deadline = {commit_deadline}, network delay = {delta}, sync delay = {blocksync_delta}"
+    ));
+    env = env
+        .stop_cond(move |ctx| min_committed_height(ctx) > height_before)
+        .deadline(commit_deadline);
+    runner.run(&mut env).with_context(|| {
+        format!(
+            "no progress without QC broadcasts in epoch {epoch_view} by {commit_deadline}: \
+             max height before = {height_before}, epoch entered at = {epoch_entered_at}, seed = {seed}"
+        )
+    })
 }
 
 #[test]
@@ -234,19 +420,20 @@ fn tail_fork(seed: u64, verbose: bool) -> Result<()> {
         .start_in_interval(&rnd, 1, delta * 10)
         .build()?;
 
-    let clock = setup.state().clock().clone();
     let adversary =
         Adversary::new(rnd.sample_exact(n, f)).byzantine_node(NodeSelector::All, move || {
-            tail_fork_proxy(
-                clock.clone(),
-                FixedPolicy {
-                    view_timeout,
-                    lock_timeout,
-                },
-            )
+            tail_fork_proxy(FixedPolicy {
+                view_timeout,
+                lock_timeout,
+            })
         });
 
-    let delivery = until_gst(gst, delta, uniform(1, 100 * delta, rnd.clone()));
+    let delivery = until_gst(
+        gst,
+        delta,
+        uniform(1, 100 * delta, rnd.clone()),
+        rnd.clone(),
+    );
     let mut runner = Runner::new(setup);
     let mut env = Env::new()
         .adversary(adversary.delivery(delivery))
@@ -403,21 +590,22 @@ fn non_monotonic_votes(seed: u64, verbose: bool) -> Result<()> {
         .start_in_interval(&rnd, 1, delta * 10)
         .build()?;
 
-    let clock = setup.state().clock().clone();
     let adversary =
         Adversary::new(rnd.sample_exact(n, f)).byzantine_node(NodeSelector::Range(f), move || {
-            let mut proxy = non_monotonic_proxy(
-                clock.clone(),
-                FixedPolicy {
-                    view_timeout,
-                    lock_timeout,
-                },
-            );
+            let mut proxy = non_monotonic_proxy(FixedPolicy {
+                view_timeout,
+                lock_timeout,
+            });
             proxy.activate_when = Box::new(with_probability::<VirtualClock>(70));
             proxy
         });
 
-    let delivery = until_gst(gst, delta, uniform(1, 10000 * delta, rnd.clone()));
+    let delivery = until_gst(
+        gst,
+        delta,
+        uniform(1, 10000 * delta, rnd.clone()),
+        rnd.clone(),
+    );
     let mut runner = Runner::new(setup);
     let mut env = Env::new()
         .adversary(adversary.delivery(delivery))
@@ -511,7 +699,7 @@ fn isolated_honest_catches_up(seed: u64, verbose: bool) -> Result<()> {
         }
     };
     let mut env = Env::new()
-        .adversary(adversary.delivery(delivery))
+        .adversary(adversary.delivery(until_gst(gst, delta, delivery, rnd.clone())))
         .invariant(safety());
     let mut runner = Runner::new(setup);
     runner.note(format!("isolated = {isolated:?}, gst = {gst}"));
@@ -605,7 +793,7 @@ fn recovery(seed: u64, verbose: bool) -> Result<()> {
     let (silent_nodes, crashing_nodes) = byzantines.split_at(k);
     let starts: Vec<_> = (0..n).map(|id| (id, rnd.range(1, delta * 10))).collect();
     let crash_deadline = gst + 10 * epoch_duration;
-    let mut stops: Vec<_> = crashing_nodes
+    let stops: Vec<_> = crashing_nodes
         .iter()
         .map(|&id| {
             let start_at = starts[id as usize].1;
@@ -615,7 +803,6 @@ fn recovery(seed: u64, verbose: bool) -> Result<()> {
             )
         })
         .collect();
-    stops.sort_unstable();
 
     let setup = setup(n, delta, view_timeout, lock_timeout)
         .rng(rnd.clone())
@@ -633,7 +820,12 @@ fn recovery(seed: u64, verbose: bool) -> Result<()> {
             proxy
         });
     }
-    let delivery = until_gst(gst, delta, uniform(1, 100 * delta, rnd.clone()));
+    let delivery = until_gst(
+        gst,
+        delta,
+        uniform(1, 100 * delta, rnd.clone()),
+        rnd.clone(),
+    );
     let mut env = Env::new()
         .adversary(adversary.delivery(delivery))
         .invariant(safety());
@@ -643,37 +835,45 @@ fn recovery(seed: u64, verbose: bool) -> Result<()> {
         "gst = {gst}, silent = {silent_nodes:?}, stops = {stops:?}"
     ));
 
-    let mut stopped = Vec::new();
-    for (at, id) in stops {
-        runner.run_until(at, &mut env)?;
-        stopped.push((id, runner.stop_node(id)?));
+    let all_stopped_at = stops
+        .iter()
+        .map(|(at, _)| *at)
+        .max()
+        .context("no nodes selected for recovery")?;
+    let recovery_deadline = all_stopped_at + epoch_duration;
+    let mut recoveries = Vec::with_capacity(stops.len());
+    for (stop_at, id) in stops {
+        let recover_at = rnd.range(all_stopped_at + 1, recovery_deadline);
+        runner.schedule_restart(
+            id,
+            stop_at,
+            recover_at,
+            recovery_factory(
+                n,
+                id,
+                FixedPolicy {
+                    view_timeout,
+                    lock_timeout,
+                },
+            ),
+        )?;
+        recoveries.push((recover_at, id));
     }
-
-    let all_stopped_at = runner.state().now();
+    runner.note(format!(
+        "recoveries = {recoveries:?}, recovery deadline = {recovery_deadline}"
+    ));
+    runner.run_until(all_stopped_at, &mut env)?;
     silent.set(true);
     runner.mark(
         all_stopped_at,
         "all selected Byzantine nodes stopped; remaining Byzantine nodes silent",
     );
-    let recovery_deadline = all_stopped_at + epoch_duration;
-    let mut recoveries: Vec<_> = stopped
-        .into_iter()
-        .map(|(id, db)| (rnd.range(all_stopped_at + 1, recovery_deadline), id, db))
-        .collect();
-    recoveries.sort_unstable_by_key(|(at, id, _)| (*at, *id));
-    runner.note(format!(
-        "recoveries = {:?}, recovery deadline = {recovery_deadline}",
-        recoveries
-            .iter()
-            .map(|(at, id, _)| (*at, *id))
-            .collect::<Vec<_>>()
-    ));
-    for (at, id, db) in recoveries {
-        runner.run_until(at, &mut env)?;
-        runner.recover_node(id, db, &mut env)?;
-    }
-
-    runner.run_until(gst.max(runner.state().now()), &mut env)?;
+    let last_recovery_at = recoveries
+        .iter()
+        .map(|(at, _)| *at)
+        .max()
+        .context("no recoveries scheduled")?;
+    runner.run_until(gst.max(last_recovery_at), &mut env)?;
     ensure!(
         runner.state().running().count() == n as usize,
         "not all stopped Byzantine nodes recovered"
@@ -753,7 +953,7 @@ fn recovery_among_honest(seed: u64, verbose: bool) -> Result<()> {
     let honest: Vec<_> = (0..n).filter(|id| !byzantines.contains(id)).collect();
     let crash_count = rnd.range(1, honest.len() as u64) as u32;
     let crash_deadline = gst + 10 * epoch_duration;
-    let mut stops: Vec<_> = rnd
+    let stops: Vec<_> = rnd
         .sample_exact(honest.len() as u32, crash_count)
         .into_iter()
         .map(|index| {
@@ -763,7 +963,6 @@ fn recovery_among_honest(seed: u64, verbose: bool) -> Result<()> {
             )
         })
         .collect();
-    stops.sort_unstable();
 
     let setup = setup(n, delta, view_timeout, lock_timeout)
         .rng(rnd.clone())
@@ -777,7 +976,12 @@ fn recovery_among_honest(seed: u64, verbose: bool) -> Result<()> {
         proxy.activate_when = Box::new(move |_| activate.get());
         proxy
     });
-    let delivery = until_gst(gst, delta, uniform(1, 100 * delta, rnd.clone()));
+    let delivery = until_gst(
+        gst,
+        delta,
+        uniform(1, 100 * delta, rnd.clone()),
+        rnd.clone(),
+    );
     let mut env = Env::new()
         .adversary(adversary.delivery(delivery))
         .invariant(safety());
@@ -785,37 +989,45 @@ fn recovery_among_honest(seed: u64, verbose: bool) -> Result<()> {
     runner.mark(gst, "GST");
     runner.note(format!("gst = {gst}, stops = {stops:?}"));
 
-    let mut stopped = Vec::new();
-    for (at, id) in stops {
-        runner.run_until(at, &mut env)?;
-        stopped.push((id, runner.stop_node(id)?));
+    let all_stopped_at = stops
+        .iter()
+        .map(|(at, _)| *at)
+        .max()
+        .context("no nodes selected for recovery")?;
+    let recovery_deadline = all_stopped_at + epoch_duration;
+    let mut recoveries = Vec::with_capacity(stops.len());
+    for (stop_at, id) in stops {
+        let recover_at = rnd.range(all_stopped_at + 1, recovery_deadline);
+        runner.schedule_restart(
+            id,
+            stop_at,
+            recover_at,
+            recovery_factory(
+                n,
+                id,
+                FixedPolicy {
+                    view_timeout,
+                    lock_timeout,
+                },
+            ),
+        )?;
+        recoveries.push((recover_at, id));
     }
-
-    let all_stopped_at = runner.state().now();
+    runner.note(format!(
+        "recoveries = {recoveries:?}, recovery deadline = {recovery_deadline}"
+    ));
+    runner.run_until(all_stopped_at, &mut env)?;
     silent.set(true);
     runner.mark(
         all_stopped_at,
         "all selected honest stopped; Byzantine nodes silent",
     );
-    let recovery_deadline = all_stopped_at + epoch_duration;
-    let mut recoveries: Vec<_> = stopped
-        .into_iter()
-        .map(|(id, db)| (rnd.range(all_stopped_at + 1, recovery_deadline), id, db))
-        .collect();
-    recoveries.sort_unstable_by_key(|(at, id, _)| (*at, *id));
-    runner.note(format!(
-        "recoveries = {:?}, recovery deadline = {recovery_deadline}",
-        recoveries
-            .iter()
-            .map(|(at, id, _)| (*at, *id))
-            .collect::<Vec<_>>()
-    ));
-    for (at, id, db) in recoveries {
-        runner.run_until(at, &mut env)?;
-        runner.recover_node(id, db, &mut env)?;
-    }
-
-    runner.run_until(gst.max(runner.state().now()), &mut env)?;
+    let last_recovery_at = recoveries
+        .iter()
+        .map(|(at, _)| *at)
+        .max()
+        .context("no recoveries scheduled")?;
+    runner.run_until(gst.max(last_recovery_at), &mut env)?;
     ensure!(
         runner.context(&env).honest_nodes().count() == (n - f) as usize,
         "not all honest nodes recovered"
@@ -861,4 +1073,34 @@ fn setup(n: u32, delta: u64, view_timeout: u64, lock_timeout: u64) -> Setup {
         .delay(delta)
         .timeouts(view_timeout, lock_timeout)
         .verbose(VERBOSE)
+}
+
+fn recovery_factory(
+    n: u32,
+    replica_id: ReplicaID,
+    timeouts: FixedPolicy<u64>,
+) -> impl FnOnce(NodeStorage, VirtualClock) -> Result<(Replica<VirtualClock>, NodeEffects<VirtualClock>)>
+{
+    move |storage, source| {
+        let view = ReadStorage::<TestScheme, TestCommand>::get_cur_view(&storage)?;
+        Ok(Executor::new(
+            Notary::new(Arc::new(TestScheme {
+                n,
+                id: Some(replica_id.node_id),
+            })),
+            storage,
+            TestMempool::new(
+                (u64::from(replica_id.instance) * u64::from(n)
+                    + u64::from(u32::from(replica_id.node_id)))
+                    * COMMAND_SPACE
+                    + view
+                    + 1,
+            ),
+            replica_id.node_id,
+            source,
+            timeouts,
+            RoundRobin::new(n),
+            genesis_config(TestScheme { n, id: None }),
+        )?)
+    }
 }

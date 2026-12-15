@@ -4,17 +4,16 @@ use anyhow::{Context as _, Result, ensure};
 use hotstuff_consensus::mocks::kv::MemoryKV;
 use hotstuff_consensus::mocks::scheme::{TestCommand, TestDigest, TestScheme};
 use hotstuff_consensus::mocks::timeouts::FixedPolicy;
-use hotstuff_consensus::types::message::{Envelope, Message as ProtocolMessage, Recipient};
 use hotstuff_consensus::protocol::collector::{Collector, CollectorInput, CollectorOutput};
 use hotstuff_consensus::protocol::consensus::{
     Consensus, ConsensusInput, ConsensusOutput, ConsensusResult,
 };
-use hotstuff_consensus::protocol::sm::StateMachine;
 use hotstuff_consensus::protocol::effects::{Effect, send_to};
 use hotstuff_consensus::protocol::leaders::{LeaderPolicy, RoundRobin};
 use hotstuff_consensus::protocol::pacemaker::{
     Pacemaker, PacemakerInput, PacemakerOutput, PacemakerResult,
 };
+use hotstuff_consensus::protocol::sm::StateMachine;
 use hotstuff_consensus::protocol::timeouts::TimeoutPolicy;
 use hotstuff_consensus::protocol::traits;
 use hotstuff_consensus::storage::kv_storage::KVStorage;
@@ -24,8 +23,9 @@ use hotstuff_consensus::timer::service::TimerCommand;
 use hotstuff_consensus::types::View;
 use hotstuff_consensus::types::block::{Block, Command};
 use hotstuff_consensus::types::certificate::BlockQC;
-use hotstuff_consensus::types::clock::ClockSource;
+use hotstuff_consensus::types::clock::{Clock, ClockSource};
 use hotstuff_consensus::types::crypto::Notary;
+use hotstuff_consensus::types::message::{Envelope, Message as ProtocolMessage, Recipient};
 use hotstuff_consensus::types::vote::Vote;
 use hotstuff_types::node::NodeID;
 use std::collections::HashMap;
@@ -43,8 +43,65 @@ pub fn silent_proxy<CS: ClockSource>() -> ByzantineProxy<'static, CS> {
     )
 }
 
-pub fn nonconsecutive_commit_proxy<CS: ClockSource + Clone>(
-    source: CS,
+pub fn no_epoch_qc_broadcast_proxy<CS: ClockSource>() -> ByzantineProxy<'static, CS> {
+    ByzantineProxy::new(
+        "no_epoch_qc_broadcast",
+        |_| true,
+        |ctx, input| {
+            let mut effects = ctx.apply_as_honest(input)?;
+            let leaders = RoundRobin::new(ctx.state().committee_size());
+            effects.net.retain(|envelope| {
+                !matches!(
+                    (&envelope.to, &envelope.msg),
+                    (Recipient::All, ProtocolMessage::QCMsg(qc))
+                        if leaders.is_epoch_start(qc.view() + 1)
+                )
+            });
+            Ok(effects)
+        },
+    )
+}
+
+pub fn epoch_qc_to_one_proxy<CS: ClockSource>(recipient: NodeID) -> ByzantineProxy<'static, CS> {
+    let mut revealed = false;
+    ByzantineProxy::new(
+        "epoch_qc_to_one",
+        |_| true,
+        move |ctx, input| {
+            let mut effects = ctx.apply_as_honest(input)?;
+            if revealed {
+                effects.net.clear();
+                return Ok(effects);
+            }
+            let leaders = RoundRobin::new(ctx.state().committee_size());
+            let qc = effects.net.iter().find_map(|envelope| {
+                let qc = match &envelope.msg {
+                    ProtocolMessage::QCMsg(qc) => qc,
+                    ProtocolMessage::ProposalMsg(proposal)
+                        if proposal.view == proposal.block.justify.view() + 1 =>
+                    {
+                        &proposal.block.justify
+                    }
+                    _ => return None,
+                };
+                let next_view = qc.view() + 1;
+                (leaders.is_epoch_start(next_view) && leaders.leader(next_view) == ctx.id())
+                    .then(|| qc.clone())
+            });
+            if let Some(qc) = qc {
+                revealed = true;
+                effects.net.clear();
+                effects.net.push(Envelope {
+                    to: Recipient::Node(recipient),
+                    msg: ProtocolMessage::QCMsg(qc),
+                });
+            }
+            Ok(effects)
+        },
+    )
+}
+
+pub fn nonconsecutive_commit_proxy<CS: ClockSource>(
     policy: FixedPolicy<CS::Clock>,
 ) -> ByzantineProxy<'static, CS> {
     let mut sm = None;
@@ -63,7 +120,6 @@ pub fn nonconsecutive_commit_proxy<CS: ClockSource + Clone>(
                     Pacemaker::new(
                         notary.clone(),
                         id,
-                        source.clone(),
                         FixedPolicy {
                             view_timeout: policy.view_timeout,
                             lock_timeout: policy.lock_timeout,
@@ -129,8 +185,7 @@ impl traits::Consensus<TestScheme> for NonconsecutiveCommitConsensus {
     }
 }
 
-pub fn unlimited_votes_proxy<CS: ClockSource + Clone>(
-    source: CS,
+pub fn unlimited_votes_proxy<CS: ClockSource>(
     policy: FixedPolicy<CS::Clock>,
 ) -> ByzantineProxy<'static, CS> {
     let mut sm = None;
@@ -149,7 +204,6 @@ pub fn unlimited_votes_proxy<CS: ClockSource + Clone>(
                     Pacemaker::new(
                         notary.clone(),
                         id,
-                        source.clone(),
                         FixedPolicy {
                             view_timeout: policy.view_timeout,
                             lock_timeout: policy.lock_timeout,
@@ -211,8 +265,7 @@ impl traits::Consensus<TestScheme> for UnlimitedVotesConsensus {
     }
 }
 
-pub fn unlimited_votes_and_qcs_proxy<CS: ClockSource + Clone>(
-    source: CS,
+pub fn unlimited_votes_and_qcs_proxy<CS: ClockSource>(
     policy: FixedPolicy<CS::Clock>,
 ) -> ByzantineProxy<'static, CS> {
     let mut sm = None;
@@ -231,7 +284,6 @@ pub fn unlimited_votes_and_qcs_proxy<CS: ClockSource + Clone>(
                     Pacemaker::new(
                         notary.clone(),
                         id,
-                        source.clone(),
                         FixedPolicy {
                             view_timeout: policy.view_timeout,
                             lock_timeout: policy.lock_timeout,
@@ -336,8 +388,7 @@ pub fn equivocation_proxy<CS: ClockSource>() -> ByzantineProxy<'static, CS> {
     )
 }
 
-pub fn tail_fork_proxy<CS: ClockSource + Clone>(
-    source: CS,
+pub fn tail_fork_proxy<CS: ClockSource>(
     policy: FixedPolicy<CS::Clock>,
 ) -> ByzantineProxy<'static, CS> {
     let mut sm = None;
@@ -356,7 +407,6 @@ pub fn tail_fork_proxy<CS: ClockSource + Clone>(
                     Pacemaker::new(
                         notary.clone(),
                         id,
-                        source.clone(),
                         FixedPolicy {
                             view_timeout: policy.view_timeout,
                             lock_timeout: policy.lock_timeout,
@@ -518,8 +568,7 @@ pub fn conflicting_proposal_proxy<CS: ClockSource>(
     )
 }
 
-pub fn non_monotonic_proxy<CS: ClockSource + Clone>(
-    source: CS,
+pub fn non_monotonic_proxy<CS: ClockSource>(
     policy: FixedPolicy<CS::Clock>,
 ) -> ByzantineProxy<'static, CS> {
     let mut sm = None;
@@ -538,7 +587,6 @@ pub fn non_monotonic_proxy<CS: ClockSource + Clone>(
                     Pacemaker::new(
                         notary.clone(),
                         id,
-                        source.clone(),
                         FixedPolicy {
                             view_timeout: policy.view_timeout,
                             lock_timeout: policy.lock_timeout,
@@ -602,8 +650,7 @@ impl traits::Consensus<TestScheme> for NonMonotonicConsensus {
     }
 }
 
-pub fn no_lock_timer_proxy<CS: ClockSource + Clone>(
-    source: CS,
+pub fn no_lock_timer_proxy<CS: ClockSource>(
     policy: FixedPolicy<CS::Clock>,
 ) -> ByzantineProxy<'static, CS> {
     let mut sm = None;
@@ -622,7 +669,6 @@ pub fn no_lock_timer_proxy<CS: ClockSource + Clone>(
                     NoLockTimerPacemaker::new(
                         notary.clone(),
                         id,
-                        source.clone(),
                         FixedPolicy {
                             view_timeout: policy.view_timeout,
                             lock_timeout: policy.lock_timeout,
@@ -636,33 +682,25 @@ pub fn no_lock_timer_proxy<CS: ClockSource + Clone>(
     )
 }
 
-pub struct NoLockTimerPacemaker<CS: ClockSource> {
-    inner: Pacemaker<TestScheme, FixedPolicy<CS::Clock>, CS, RoundRobin>,
-    source: CS,
-    policy: FixedPolicy<CS::Clock>,
+pub struct NoLockTimerPacemaker<CL: Clock> {
+    inner: Pacemaker<TestScheme, FixedPolicy<CL>, CL, RoundRobin>,
+    policy: FixedPolicy<CL>,
     leaders: RoundRobin,
 }
 
-impl<CS: ClockSource + Clone> NoLockTimerPacemaker<CS> {
-    pub fn new(
-        notary: Notary<TestScheme>,
-        id: NodeID,
-        source: CS,
-        policy: FixedPolicy<CS::Clock>,
-    ) -> Self {
+impl<CL: Clock> NoLockTimerPacemaker<CL> {
+    pub fn new(notary: Notary<TestScheme>, id: NodeID, policy: FixedPolicy<CL>) -> Self {
         let n = notary.committee_size();
         Self {
             inner: Pacemaker::new(
                 notary,
                 id,
-                source.clone(),
                 FixedPolicy {
                     view_timeout: policy.view_timeout,
                     lock_timeout: policy.lock_timeout,
                 },
                 RoundRobin::new(n),
             ),
-            source,
             policy,
             leaders: RoundRobin::new(n),
         }
@@ -671,12 +709,13 @@ impl<CS: ClockSource + Clone> NoLockTimerPacemaker<CS> {
     fn on_timer_expired<C: Command, DB: ReadWriteStorage<TestScheme, C>>(
         &mut self,
         storage: &mut DB,
+        now: CL,
         view: View,
-    ) -> Result<PacemakerResult<TestScheme, C, CS::Clock>, KVError> {
+    ) -> Result<PacemakerResult<TestScheme, C, CL>, KVError> {
         if view != storage.get_cur_view()? || self.leaders.is_epoch_start(view + 1) {
             return self
                 .inner
-                .apply(storage, PacemakerInput::ViewTimerExpired(view));
+                .apply(storage, now, PacemakerInput::ViewTimerExpired(view));
         }
 
         let next = view + 1;
@@ -684,7 +723,6 @@ impl<CS: ClockSource + Clone> NoLockTimerPacemaker<CS> {
         storage.update_cur_view(next)?;
         storage.update_cur_leader(leader)?;
         storage.clear_statuses(view)?;
-        let start = self.source.now();
         let mut effects = vec![
             Effect::Timer(TimerCommand::ClearLockTimer(view)),
             Effect::Timer(TimerCommand::ClearViewTimersBelow(next)),
@@ -695,7 +733,7 @@ impl<CS: ClockSource + Clone> NoLockTimerPacemaker<CS> {
             let deadlines = self.policy.epoch_deadlines(
                 self.leaders.epoch_start(next),
                 next..=self.leaders.epoch_end(next),
-                start,
+                now,
             );
             effects.push(Effect::Timer(TimerCommand::SetEpochTimers(deadlines)));
         }
@@ -722,17 +760,18 @@ impl<CS: ClockSource + Clone> NoLockTimerPacemaker<CS> {
     }
 }
 
-impl<CS: ClockSource + Clone> traits::Pacemaker<TestScheme> for NoLockTimerPacemaker<CS> {
-    type Clock = CS::Clock;
+impl<CL: Clock> traits::Pacemaker<TestScheme> for NoLockTimerPacemaker<CL> {
+    type Clock = CL;
 
     fn apply<C: Command, DB: ReadWriteStorage<TestScheme, C>>(
         &mut self,
         storage: &mut DB,
+        now: CL,
         event: PacemakerInput<TestScheme>,
     ) -> Result<PacemakerResult<TestScheme, C, Self::Clock>, KVError> {
         match event {
-            PacemakerInput::ViewTimerExpired(view) => self.on_timer_expired(storage, view),
-            event => self.inner.apply(storage, event),
+            PacemakerInput::ViewTimerExpired(view) => self.on_timer_expired(storage, now, view),
+            event => self.inner.apply(storage, now, event),
         }
     }
 

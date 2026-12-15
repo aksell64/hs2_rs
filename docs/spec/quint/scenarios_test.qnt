@@ -52,7 +52,7 @@ module scenariosTest {
   // it handles the proposal, at most committee_size votes and the resulting NewQC, one event per step,
   // and may lag one round behind each sender. Rounds after the stop condition are no-ops,
   // so the bound only has to be large enough.
-  pure val MAX_ROUNDS_PER_VIEW = 2 * committee_size + 2
+  pure val MAX_ROUNDS_PER_VIEW = 2 * committee_size + 3
 
   // Runs the correct nodes until the leader of view v + 1 has built QC(v) and proposed in v + 1.
   // Expects the leader of v + 1 to be correct; checks that every correct node voted in v
@@ -250,17 +250,17 @@ module scenariosTest {
   def stored(id: NodeID, hash: Hash): bool =
     nodes_states.get(id).kv.block_by_hash.keys().contains(hash)
 
-  pure val SYNC_FIRST = generate_block(init_block_generator(GENESIS), GENESIS.hash, GENESIS_QC, 1)
+  pure val SYNC_FIRST = generate_next_block(init_block_generator(GENESIS), GENESIS.hash, GENESIS_QC, 1)
   pure val SYNC_BLOCK_1 = SYNC_FIRST.block
   pure val SYNC_QC_1: CertifiedBlock = {
     certificate: { signature: QuorumCert(CORRECT) }, block: SYNC_BLOCK_1.hash, view: 1
   }
-  pure val SYNC_SECOND = generate_block(SYNC_FIRST.generator, SYNC_BLOCK_1.hash, SYNC_QC_1, 2)
+  pure val SYNC_SECOND = generate_next_block(SYNC_FIRST.generator, SYNC_BLOCK_1.hash, SYNC_QC_1, 2)
   pure val SYNC_BLOCK_2 = SYNC_SECOND.block
   pure val SYNC_QC_2: CertifiedBlock = {
     certificate: { signature: QuorumCert(CORRECT) }, block: SYNC_BLOCK_2.hash, view: 2
   }
-  pure val SYNC_THIRD = generate_block(SYNC_SECOND.generator, SYNC_BLOCK_2.hash, SYNC_QC_2, 3)
+  pure val SYNC_THIRD = generate_next_block(SYNC_SECOND.generator, SYNC_BLOCK_2.hash, SYNC_QC_2, 3)
   pure val SYNC_BLOCK_3 = SYNC_THIRD.block
   pure val SYNC_GENERATOR = SYNC_THIRD.generator
   pure val SYNC_SOURCE = Map(
@@ -331,7 +331,7 @@ module scenariosTest {
     val first = apply_state_machine(initial.sm, initial.kv, BlockSynced(SYNC_BLOCK_1), SYNC_GENERATOR)
     val second = apply_state_machine(first.sm, first.kv, BlockSynced(SYNC_BLOCK_2), first.generator)
     val known = apply_state_machine(second.sm, second.kv, NewQC(SYNC_QC_2), second.generator)
-    val generated = generate_block(known.generator, SYNC_BLOCK_1.hash, SYNC_QC_1, 2)
+    val generated = generate_next_block(known.generator, SYNC_BLOCK_1.hash, SYNC_QC_1, 2)
     val fork = generated.block
     val qc = EPOCH_BOUNDARY_QC.with("block", fork.hash)
     val waiting = apply_state_machine(known.sm, known.kv, NewQC(qc), generated.generator)
@@ -387,7 +387,7 @@ module scenariosTest {
   run leaderProposesAfterSyncTest =
     val h1 = SYNC_BLOCK_1.hash
     init
-      .then(2.reps(_ => checked_step(1)))
+      .then(3.reps(_ => checked_step(1)))
       .expect(stored(1, h1))
       .then(inject(2, vote_packet(0, 1, h1)))
       .then(inject(2, vote_packet(1, 1, h1)))
@@ -409,7 +409,60 @@ module scenariosTest {
       .then(checked_step(2))
       .expect(view_of(2) == 2)
       .expect(high_qc_of(2).view == 1)
+      .expect(not(leader_finished(2)))
+      .expect(nodes_states.get(2).sm.pending_proposal_view == Some(2))
+      .then(checked_step(2))
       .expect(leader_finished(2))
       .expect(nodes_states.get(2).sm.keeper.by_block.keys() == Set())
       .expect(net.inbox.get(3).select(p => p.msg == ProposalMsg(proposal(2, 2, high_qc_of(2)))).length() == 1)
+  run proposalWaitsForCommandTest =
+    val initial = init_executor(1)
+    val generator = init_block_generator(GENESIS)
+    val requested = apply_state_machine(initial.sm, initial.kv, ViewTimerFired(0), generator)
+    val repeated = apply_state_machine(requested.sm, requested.kv, LockTimerFired(1), generator)
+    val command = generate_command(generator)
+    val proposed = apply_state_machine(repeated.sm, repeated.kv, NewCmd({ view: 1, cmd: command.cmd }), command.generator)
+    val duplicate = apply_state_machine(proposed.sm, proposed.kv, NewCmd({ view: 1, cmd: command.cmd }), proposed.generator)
+    all {
+      requested.request_cmd == Some(1),
+      requested.net == [],
+      requested.sm.pending_proposal_view == Some(1),
+      repeated.request_cmd == None,
+      proposed.sm.pending_proposal_view == None,
+      proposed.sm.consensus.proposed_view == 1,
+      proposed.net.length() == 1,
+      proposed.generator.blocks.get(1).cmd == command.cmd,
+      duplicate == state_machine_no_change(proposed.sm, proposed.kv, proposed.generator),
+    }
+
+  run staleCommandDoesNotProposeTest =
+    val initial = init_executor(1)
+    val generator = init_block_generator(GENESIS)
+    val requested = apply_state_machine(initial.sm, initial.kv, ViewTimerFired(0), generator)
+    val stale = apply_state_machine(requested.sm, requested.kv, NewCmd({ view: 0, cmd: 99 }), generator)
+    val advanced = apply_state_machine(stale.sm, stale.kv, ViewTimerFired(1), generator)
+    val late = apply_state_machine(advanced.sm, advanced.kv, NewCmd({ view: 1, cmd: 1 }), generator)
+    all {
+      stale == state_machine_no_change(requested.sm, requested.kv, generator),
+      advanced.sm.pending_proposal_view == None,
+      late.net == [],
+      late.sm.consensus.proposed_view == 0,
+      late.generator == generator,
+    }
+
+  run commandAllocationPrecedesBlockGenerationTest =
+    val initial = init_executor(1)
+    val generator = init_block_generator(GENESIS)
+    val network = { inbox: Set(0, 1, 2, 3).mapBy(_ => []) }
+    val requested = apply_state(initial, network, generator)
+    val proposed = apply_state(requested.state, requested.net, requested.generator)
+    all {
+      requested.generator.next_cmd == generator.next_cmd + 1,
+      requested.generator.next_hash == generator.next_hash,
+      requested.state.queue == [NewCmd({ view: 1, cmd: generator.next_cmd })],
+      proposed.generator.next_cmd == requested.generator.next_cmd,
+      proposed.generator.next_hash == generator.next_hash + 1,
+      proposed.generator.blocks.get(generator.next_hash).cmd == generator.next_cmd,
+    }
+
 }

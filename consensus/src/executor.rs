@@ -1,9 +1,8 @@
-use crate::types::message::Envelope;
 use crate::protocol::collector::Collector;
 use crate::protocol::consensus::Consensus;
-use crate::protocol::sm::{StateMachine, StateMachineInput};
 use crate::protocol::leaders::LeaderPolicy;
 use crate::protocol::pacemaker::Pacemaker;
+use crate::protocol::sm::{StateMachine, StateMachineInput};
 use crate::protocol::timeouts::TimeoutPolicy;
 use crate::protocol::traits;
 use crate::storage::staged::StagedStorage;
@@ -15,6 +14,7 @@ use crate::types::clock::{Clock, ClockSource};
 use crate::types::crypto::Notary;
 use crate::types::genesis::{GenesisConfig, genesis_block};
 use crate::types::mempool::Mempool;
+use crate::types::message::Envelope;
 use hotstuff_crypto::sign::Scheme;
 use hotstuff_types::node::NodeID;
 use std::collections::VecDeque;
@@ -111,10 +111,11 @@ pub struct Executor<
     CS: ClockSource,
     LP: LeaderPolicy,
 > {
-    sm: StateMachine<S, C, Consensus<S>, Pacemaker<S, TP, CS, LP>, Collector<S>>,
+    sm: StateMachine<S, C, Consensus<S>, Pacemaker<S, TP, CS::Clock, LP>, Collector<S>>,
     queue: VecDeque<StateMachineInput<S, C>>,
     db: DB,
     mempool: M,
+    source: CS,
 }
 
 impl<
@@ -151,13 +152,14 @@ impl<
 
         Self::write_genesis(&mut db, genesis_block, &leaders)?;
 
-        let sm = StateMachine::new(notary, node_id, source, timeouts, leaders);
+        let sm = StateMachine::new(notary, node_id, timeouts, leaders);
         Ok((
             Self {
                 sm,
                 queue: VecDeque::from([StateMachineInput::ViewTimerFired(0)]),
                 db,
                 mempool,
+                source,
             },
             Effects::new(),
         ))
@@ -166,7 +168,7 @@ impl<
     pub fn recovery(
         notary: Notary<S>,
         db: DB,
-        mempool: M,
+        mut mempool: M,
         node_id: NodeID,
         source: CS,
         timeouts: TP,
@@ -186,13 +188,21 @@ impl<
 
         effects.timers.push(SetEpochTimers(cur_epoch_timeouts));
 
-        let sm = StateMachine::new(notary, node_id, source, timeouts, leaders);
+        let mut queue = VecDeque::new();
+        if let Some(view) = db.get_pending_proposal_view()? {
+            queue.push_back(StateMachineInput::NewCmd {
+                view,
+                cmd: mempool.next_command(),
+            });
+        }
+        let sm = StateMachine::new(notary, node_id, timeouts, leaders);
         Ok((
             Self {
                 sm,
-                queue: VecDeque::new(),
+                queue,
                 db,
                 mempool,
+                source,
             },
             effects,
         ))
@@ -217,6 +227,7 @@ impl<
             &mut self.queue,
             &mut staged,
             &mut self.mempool,
+            &self.source,
         )?;
         staged.update_last_effects(&LastEffects::from(&effects))?;
         let batch = staged.into_batch();
@@ -235,9 +246,10 @@ impl<
         queue: &mut VecDeque<StateMachineInput<S, C>>,
         db: &mut StagedStorage<'_, S, C, DB>,
         mempool: &mut M,
+        source: &CS,
     ) -> Result<Effects<S, C, CS::Clock>, ExecutorError> {
         let mut effects = Effects::new();
-        while let Some(new_effects) = Self::process_next_input(sm, queue, db, mempool)? {
+        while let Some(new_effects) = Self::process_next_input(sm, queue, db, mempool, source)? {
             effects.merge(new_effects);
         }
         Ok(effects)
@@ -252,15 +264,22 @@ impl<
         queue: &mut VecDeque<StateMachineInput<S, C>>,
         db: &mut StagedStorage<'_, S, C, DB>,
         mempool: &mut M,
+        source: &CS,
     ) -> Result<Option<Effects<S, C, CS::Clock>>, KVError> {
-        let Some(event) = queue.pop_front() else {
+        let Some(input) = queue.pop_front() else {
             return Ok(None);
         };
 
-        let result = sm.apply(db, mempool, event)?;
+        let result = sm.apply(db, source.now(), input)?;
 
         for input in result.replay {
             queue.push_front(input);
+        }
+        if let Some(view) = result.request_cmd {
+            queue.push_front(StateMachineInput::NewCmd {
+                view,
+                cmd: mempool.next_command(),
+            });
         }
 
         Ok(Some(Effects {
@@ -329,9 +348,14 @@ impl<
     ) -> Result<Effects<S, C, CS::Clock>, KVError> {
         self.queue.push_front(input);
         let mut staged = StagedStorage::new(&self.db);
-        let effects =
-            Self::process_next_input(sm, &mut self.queue, &mut staged, &mut self.mempool)?
-                .unwrap_or_else(Effects::new);
+        let effects = Self::process_next_input(
+            sm,
+            &mut self.queue,
+            &mut staged,
+            &mut self.mempool,
+            &self.source,
+        )?
+        .unwrap_or_else(Effects::new);
         staged.update_last_effects(&LastEffects::from(&effects))?;
         let batch = staged.into_batch();
         self.db.commit_write_batch(batch)?;
@@ -347,6 +371,7 @@ impl<
             &mut self.queue,
             &mut staged,
             &mut self.mempool,
+            &self.source,
         )?
         else {
             return Ok(None);

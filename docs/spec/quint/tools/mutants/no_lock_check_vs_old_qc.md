@@ -22,8 +22,8 @@ Status: success: with a leader that proposes on the genesis QC, correct replicas
 +  val genesis_qc = match get_block_by_hash(kv, 0) { | Some(g) => g.justify | None => high_qc }
 +  val qc = if (is_byzantine(c.id)) genesis_qc else high_qc
 +  val parent = kv.block_by_hash.get(qc.block)
--  val new_block = generate_block(generator, parent.hash, high_qc, parent.height + 1)
-+  val new_block = generate_block(generator, parent.hash, qc, parent.height + 1)
+-  val new_block = generate_block(generator, cmd, parent.hash, high_qc, parent.height + 1)
++  val new_block = generate_block(generator, cmd, parent.hash, qc, parent.height + 1)
    {
 -    consensus: c.with("proposed_view", view),
 +    consensus: c.with("proposed_view", view).with("deviations", c.deviations + (if (qc.view < high_qc.view) 1 else 0)),

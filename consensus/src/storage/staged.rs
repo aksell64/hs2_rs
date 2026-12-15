@@ -24,6 +24,7 @@ pub struct StagedStorage<'a, S: Scheme, C: Command, DB: Storage<S, C>> {
     cur_view: Option<View>,
     cur_leader: Option<NodeID>,
     proposed_view: Option<View>,
+    pending_proposal_view: Option<Option<View>>,
     scheduled_epoch: Option<View>,
     lock_expired: Option<View>,
     statuses: HashMap<View, BTreeSet<NodeID>>,
@@ -56,6 +57,7 @@ impl<'a, S: Scheme, C: Command, DB: Storage<S, C>> StagedStorage<'a, S, C, DB> {
             cur_view: None,
             cur_leader: None,
             proposed_view: None,
+            pending_proposal_view: None,
             scheduled_epoch: None,
             lock_expired: None,
             statuses: HashMap::new(),
@@ -226,6 +228,13 @@ impl<S: Scheme, C: Command, DB: Storage<S, C>> ReadStorage<S, C> for StagedStora
         match self.proposed_view {
             Some(view) => Ok(view),
             None => self.storage.get_proposed_view(),
+        }
+    }
+
+    fn get_pending_proposal_view(&self) -> Result<Option<View>, KVError> {
+        match self.pending_proposal_view {
+            Some(view) => Ok(view),
+            None => self.storage.get_pending_proposal_view(),
         }
     }
 
@@ -410,6 +419,12 @@ impl<S: Scheme, C: Command, DB: Storage<S, C>> WriteStorage<S, C> for StagedStor
     fn update_proposed_view(&mut self, view: View) -> Result<(), KVError> {
         self.proposed_view = Some(view);
         self.batch.update_proposed_view(view)
+    }
+
+    fn update_pending_proposal_view(&mut self, view: Option<View>) -> Result<(), KVError> {
+        self.batch.update_pending_proposal_view(view)?;
+        self.pending_proposal_view = Some(view);
+        Ok(())
     }
 
     fn update_scheduled_epoch(&mut self, epoch: View) -> Result<(), KVError> {

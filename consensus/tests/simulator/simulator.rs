@@ -1,39 +1,31 @@
-use crate::adversary::{
-    Adversary, ByzantineContext, ByzantineProxy, DeliveryContext, DeliveryPolicy, chained_proxy,
-};
-use crate::dsl::COMMAND_SPACE;
+use crate::adversary::{Adversary, ByzantineContext, ByzantineProxy, chained_proxy};
+use crate::delivery::{DeliveryContext, DeliveryPolicy};
 use crate::rng::Randomness;
 use crate::timeline::Timeline;
 use crate::trace::{Snapshot, Trace, describe, node, replica};
 use crate::types::{
     Commit, Context, Duration, Event, GlobalState, ManualClock, NetworkPacket, NodeEffects,
-    NodeStorage, Packet, Payload, ProcessEventResult, Replica, ReplicaID, merge_effects,
-    no_effects,
+    NodeStorage, Packet, Payload, ProcessEventResult, Replica, ReplicaID, ScheduledRecovery,
+    merge_effects, no_effects,
 };
 use anyhow::{Context as _, Result, anyhow, ensure};
 use bytes::Bytes;
 use codec::{DecodeAll, Encode};
-use hotstuff_consensus::mocks::genesis::genesis_config;
+use hotstuff_consensus::executor::Effects;
 use hotstuff_consensus::mocks::mempool::TestMempool;
 use hotstuff_consensus::mocks::scheme::{TestCommand, TestScheme};
-use hotstuff_consensus::mocks::timeouts::FixedPolicy;
 use hotstuff_consensus::protocol::sm::StateMachineInput;
-use hotstuff_consensus::protocol::leaders::RoundRobin;
-use hotstuff_consensus::executor::{Effects, Executor};
 use hotstuff_consensus::storage::ReadStorage;
 use hotstuff_consensus::timer::queue::TimerQueue;
 use hotstuff_consensus::timer::service::{TimerCommand, TimerEvent};
 use hotstuff_consensus::types::block::{Block, Command};
 use hotstuff_consensus::types::clock::{Clock, ClockSource};
-use hotstuff_consensus::types::crypto::Notary;
-use hotstuff_consensus::types::genesis::GenesisConfig;
 use hotstuff_consensus::types::mempool::Mempool;
 use hotstuff_consensus::types::message::{Message as ProtocolMessage, Recipient};
 use hotstuff_crypto::sign::Scheme;
 use hotstuff_types::node::NodeID;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Debug;
-use std::sync::Arc;
 
 pub struct Simulator<
     CS: ClockSource,
@@ -42,10 +34,11 @@ pub struct Simulator<
     M: Mempool<C> = TestMempool,
 > {
     state: GlobalState<CS, S, C, M>,
-    timeouts: FixedPolicy<CS::Clock>,
     trace: Option<Trace<S::Digest>>,
     pub rng: Randomness,
     next_message_id: u64,
+    stopped: BTreeMap<ReplicaID, NodeStorage>,
+    recoveries: BTreeMap<(ReplicaID, CS::Clock), ScheduledRecovery<CS, S, C, M>>,
 }
 
 impl<CS: ManualClock, S: Scheme, C: Command, M: Mempool<C>> Simulator<CS, S, C, M>
@@ -58,7 +51,6 @@ where
         nodes: BTreeMap<ReplicaID, Replica<CS, S, C, M>>,
         starts: BTreeMap<ReplicaID, CS::Clock>,
         stable_net_delay: Duration<CS>,
-        timeouts: FixedPolicy<CS::Clock>,
         rng: Randomness,
         trace: Option<Trace<S::Digest>>,
     ) -> Self {
@@ -83,10 +75,11 @@ where
                 commits: BTreeMap::new(),
                 view_timeouts: 0,
             },
-            timeouts,
             trace,
             rng,
             next_message_id: 0,
+            stopped: BTreeMap::new(),
+            recoveries: BTreeMap::new(),
         };
         if let Some(trace) = &mut simulator.trace {
             trace.register_replicas(simulator.state.replica_ids());
@@ -145,9 +138,10 @@ where
         }
     }
 
-    pub fn process_event(&mut self, event: Event) -> Result<ProcessEventResult> {
+    pub fn process_event(&mut self, event: Event) -> Result<ProcessEventResult<CS, S, C>> {
         let traced = self.trace.is_some();
         let mut synced = None;
+        let mut effects = no_effects();
         let (replica_id, inputs, label) = match event {
             Event::Start { replica_id } => {
                 if let Some(replica) = self.state.unstarted.remove(&replica_id) {
@@ -155,6 +149,27 @@ where
                     self.state.timers.insert(replica_id, TimerQueue::new());
                 }
                 (replica_id, Vec::new(), traced.then(|| "start".to_owned()))
+            }
+            Event::Stop { replica_id } => {
+                ensure!(
+                    !self.stopped.contains_key(&replica_id),
+                    "{replica_id:?} is already stopped"
+                );
+                let storage = self.remove_replica(replica_id)?;
+                self.stopped.insert(replica_id, storage);
+                (replica_id, Vec::new(), traced.then(|| "stop".to_owned()))
+            }
+            Event::Recover { replica_id } => {
+                let recovery = self
+                    .recoveries
+                    .remove(&(replica_id, self.state.now()))
+                    .with_context(|| format!("missing recovery factory for {replica_id:?}"))?;
+                let storage = self
+                    .stopped
+                    .remove(&replica_id)
+                    .with_context(|| format!("missing stopped storage for {replica_id:?}"))?;
+                effects = self.restore_replica(replica_id, storage, recovery.factory)?;
+                (replica_id, Vec::new(), traced.then(|| "recover".to_owned()))
             }
             Event::Deliver {
                 packet: NetworkPacket { from, to, bytes },
@@ -198,7 +213,11 @@ where
                 replica.add_input_to_queue(input);
             }
         }
-        Ok(ProcessEventResult { label, synced })
+        Ok(ProcessEventResult {
+            label,
+            synced,
+            effects,
+        })
     }
 
     fn advance_next_time<DP: DeliveryPolicy<CS, S, C, M>>(
@@ -210,12 +229,30 @@ where
         };
         let now = self.state.timeline.now();
 
-        let traced = self.trace.is_some();
         let replica_id = event.replica_id();
         let action = event.action();
         let message_id = event.message_id();
-        let result = self.process_event(event)?;
+        let mut result = self.process_event(event)?;
 
+        let (effects, executed_behaviors) = self.apply_inputs(replica_id, adversary)?;
+        merge_effects(&mut result.effects, effects);
+        self.record_event(
+            now,
+            replica_id,
+            action,
+            message_id,
+            &result,
+            executed_behaviors,
+        );
+        Ok(Some((replica_id, now, result.effects)))
+    }
+
+    fn apply_inputs<DP: DeliveryPolicy<CS, S, C, M>>(
+        &mut self,
+        replica_id: ReplicaID,
+        adversary: &mut Adversary<CS, DP, S, C, M>,
+    ) -> Result<(NodeEffects<CS, S, C>, Vec<&'static str>)> {
+        let traced = self.trace.is_some();
         let mut executed_behaviors = Vec::new();
         let handlers = adversary.behaviors.get_mut(&replica_id);
         let mut proxy = handlers
@@ -239,16 +276,7 @@ where
             },
         };
         drop(proxy);
-        self.record_event(
-            now,
-            replica_id,
-            action,
-            message_id,
-            result,
-            executed_behaviors,
-            &effects,
-        );
-        Ok(Some((replica_id, now, effects)))
+        Ok((effects, executed_behaviors))
     }
 
     fn apply_behavior(
@@ -453,7 +481,54 @@ where
         self.state.timeline.advance_to(at);
     }
 
-    pub fn stop_node(&mut self, replica_id: ReplicaID) -> Result<NodeStorage> {
+    pub fn schedule_restart(
+        &mut self,
+        replica_id: ReplicaID,
+        stop_at: CS::Clock,
+        recover_at: CS::Clock,
+        factory: impl FnOnce(NodeStorage, CS) -> Result<(Replica<CS, S, C, M>, NodeEffects<CS, S, C>)>
+        + 'static,
+    ) -> Result<()> {
+        ensure!(
+            stop_at >= self.state.now(),
+            "cannot schedule a stop in the past"
+        );
+        ensure!(stop_at < recover_at, "recovery must follow the stop");
+        ensure!(
+            self.state.nodes.contains_key(&replica_id)
+                || self.state.unstarted.contains_key(&replica_id)
+                || self.stopped.contains_key(&replica_id),
+            "{replica_id:?} is not present in the simulator"
+        );
+        if let Some(start_at) = self.state.timeline.start_time(replica_id) {
+            ensure!(
+                stop_at > start_at,
+                "{replica_id:?} must start before stopping"
+            );
+        }
+        for (&(id, end), recovery) in &self.recoveries {
+            ensure!(
+                id != replica_id || recover_at < recovery.stop_at || end < stop_at,
+                "restart intervals overlap for {replica_id:?}"
+            );
+        }
+        self.recoveries.insert(
+            (replica_id, recover_at),
+            ScheduledRecovery {
+                stop_at,
+                factory: Box::new(factory),
+            },
+        );
+        self.state
+            .timeline
+            .add_event(Event::Stop { replica_id }, stop_at);
+        self.state
+            .timeline
+            .add_event(Event::Recover { replica_id }, recover_at);
+        Ok(())
+    }
+
+    fn remove_replica(&mut self, replica_id: ReplicaID) -> Result<NodeStorage> {
         let replica = self
             .state
             .nodes
@@ -462,84 +537,31 @@ where
         let storage = replica.into_storage();
         self.state.timers.remove(&replica_id);
         self.state.timeline.cancel_sync(replica_id);
-        self.record_lifecycle_event(self.state.now(), replica_id, "stop", &no_effects());
-        self.record_nodes();
         Ok(storage)
     }
 
-    pub fn recover_node_with<DP: DeliveryPolicy<CS, S, C, M>>(
+    fn restore_replica(
         &mut self,
         replica_id: ReplicaID,
         storage: NodeStorage,
-        notary: Notary<S>,
-        mempool: M,
-        genesis: GenesisConfig<S, C>,
-        adversary: &mut Adversary<CS, DP, S, C, M>,
-    ) -> Result<()> {
-        let n = self.state.committee_size;
+        factory: impl FnOnce(NodeStorage, CS) -> Result<(Replica<CS, S, C, M>, NodeEffects<CS, S, C>)>,
+    ) -> Result<NodeEffects<CS, S, C>> {
         ensure!(
-            u32::from(replica_id.node_id) < n,
+            u32::from(replica_id.node_id) < self.state.committee_size,
             "{replica_id:?} is outside the committee"
         );
         ensure!(
             !self.state.nodes.contains_key(&replica_id)
-                && !self.state.unstarted.contains_key(&replica_id),
+                && !self.state.unstarted.contains_key(&replica_id)
+                && !self.stopped.contains_key(&replica_id),
             "{replica_id:?} is already present in the simulator"
         );
-        let (replica, effects) = Executor::new(
-            notary,
-            storage,
-            mempool,
-            replica_id.node_id,
-            self.state.clock().clone(),
-            FixedPolicy {
-                view_timeout: self.timeouts.view_timeout,
-                lock_timeout: self.timeouts.lock_timeout,
-            },
-            RoundRobin::new(n),
-            genesis,
-        )?;
+        let (replica, effects) = factory(storage, self.state.clock().clone())
+            .with_context(|| format!("failed to recover {replica_id:?}"))?;
         self.state.replica_ids.insert(replica_id);
         self.state.nodes.insert(replica_id, replica);
         self.state.timers.insert(replica_id, TimerQueue::new());
-        let now = self.state.now();
-        self.record_lifecycle_event(now, replica_id, "recover", &effects);
-        self.execute_effects(now, replica_id, effects, adversary)?;
-        self.record_nodes();
-        Ok(())
-    }
-
-}
-
-impl<CS: ManualClock> Simulator<CS>
-where
-    CS::Clock: Debug,
-{
-    pub fn recover_node<DP: DeliveryPolicy<CS>>(
-        &mut self,
-        replica_id: ReplicaID,
-        storage: NodeStorage,
-        adversary: &mut Adversary<CS, DP>,
-    ) -> Result<()> {
-        let n = self.state.committee_size;
-        let view = ReadStorage::<TestScheme, TestCommand>::get_cur_view(&storage)?;
-        self.recover_node_with(
-            replica_id,
-            storage,
-            Notary::new(Arc::new(TestScheme {
-                n,
-                id: Some(replica_id.node_id),
-            })),
-            TestMempool::new(
-                (u64::from(replica_id.instance) * u64::from(n)
-                    + u64::from(u32::from(replica_id.node_id)))
-                    * COMMAND_SPACE
-                    + view
-                    + 1,
-            ),
-            genesis_config(TestScheme { n, id: None }),
-            adversary,
-        )
+        Ok(effects)
     }
 }
 
@@ -632,15 +654,14 @@ where
         replica_id: ReplicaID,
         action: &'static str,
         message_id: Option<u64>,
-        result: ProcessEventResult,
+        result: &ProcessEventResult<CS, S, C>,
         executed_behaviors: Vec<&'static str>,
-        effects: &NodeEffects<CS, S, C>,
     ) {
-        let Some(label) = result.label else {
+        let Some(label) = &result.label else {
             return;
         };
-        let label = if self.state.nodes.contains_key(&replica_id) {
-            label
+        let label = if action == "stop" || self.state.nodes.contains_key(&replica_id) {
+            label.clone()
         } else if self.state.unstarted.contains_key(&replica_id) {
             format!("{label} [not started]")
         } else {
@@ -653,37 +674,18 @@ where
             } else {
                 format!("{label} [handlers: {}]", executed_behaviors.join(", "))
             };
-            trace.step(now, replica_id, &trace_label, effects, snapshot);
+            trace.step(now, replica_id, &trace_label, &result.effects, snapshot);
             trace.viewer.begin(now, Some(replica_id), action, label);
             trace.viewer.record_behaviors(executed_behaviors);
             if let Some(id) = message_id {
                 trace.viewer.received(id);
             }
-            if !effects.sync.is_empty() {
+            if !result.effects.sync.is_empty() {
                 trace.viewer.tag("sync");
             }
             if let Some((blocks, redundant)) = result.synced {
                 trace.viewer.synced(blocks, redundant);
             }
-        }
-    }
-
-    fn record_lifecycle_event(
-        &mut self,
-        now: CS::Clock,
-        replica_id: ReplicaID,
-        action: &'static str,
-        effects: &NodeEffects<CS, S, C>,
-    ) {
-        if self.trace.is_none() {
-            return;
-        }
-        let snapshot = self.snapshot(replica_id);
-        if let Some(trace) = &mut self.trace {
-            trace.step(now, replica_id, action, effects, snapshot);
-            trace
-                .viewer
-                .begin(now, Some(replica_id), action, action.to_owned());
         }
     }
 

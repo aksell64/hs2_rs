@@ -55,6 +55,8 @@ pub struct SpecExecutor {
 
 #[derive(Debug, PartialEq, Deserialize)]
 pub struct SpecStateMachine {
+    #[serde(with = "As::<de::Option::<_>>")]
+    pending_proposal_view: Option<View>,
     consensus: SpecConsensus,
     pacemaker: SpecPacemaker,
 }
@@ -227,6 +229,7 @@ fn project_node(
         .with_context(|| format!("timers are missing for {id:?}"))?;
     Ok(SpecExecutor {
         sm: SpecStateMachine {
+            pending_proposal_view: db.get_pending_proposal_view()?,
             consensus: SpecConsensus {
                 qc_lock: project_qc(adapter, &db.get_locked_qc()?)?,
                 voted_view: db.get_voted_view()?,

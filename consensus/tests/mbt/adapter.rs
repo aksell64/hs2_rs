@@ -1,4 +1,5 @@
-use crate::adversary::{Adversary, fixed};
+use crate::adversary::Adversary;
+use crate::delivery::fixed;
 use crate::dsl::{Setup, VirtualClock};
 use crate::projection::{SpecPacket, project_spec_packet};
 use crate::simulator::Simulator;
