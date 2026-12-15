@@ -1,18 +1,17 @@
+use crate::types::{Context, ReplicaID};
 use anyhow::{Context as _, Result, ensure};
-use crate::simulator::Context;
 use hotstuff_consensus::storage::ReadStorage;
 use hotstuff_consensus::types::View;
 use hotstuff_consensus::types::block::Command;
 use hotstuff_consensus::types::clock::ClockSource;
 use hotstuff_consensus::types::mempool::Mempool;
 use hotstuff_crypto::sign::Scheme;
-use hotstuff_types::node::NodeID;
 use std::collections::BTreeMap;
 
 pub fn safety<CS: ClockSource, S: Scheme, C: Command, M: Mempool<C>>()
 -> impl FnMut(&Context<'_, CS, S, C, M>) -> Result<()> {
     let mut canonical: BTreeMap<u64, S::Digest> = BTreeMap::new();
-    let mut checked: BTreeMap<NodeID, usize> = BTreeMap::new();
+    let mut checked: BTreeMap<ReplicaID, usize> = BTreeMap::new();
     move |ctx| {
         for (id, log) in ctx.honest_commit_logs() {
             let done = checked.entry(id).or_insert(0);
@@ -57,7 +56,7 @@ pub fn proposal_rejected<CS: ClockSource, S: Scheme, C: Command, M: Mempool<C>>(
                 storage.get_cur_view()? == view,
                 "{id:?} is not in proposal view {view}"
             );
-            // A structurally valid but rejected proposal is stored by the driver. Its presence
+            // A structurally valid but rejected proposal is stored by the state machine. Its presence
             // proves that the vote rule was reached, rather than an earlier validation rejecting it.
             ensure!(
                 storage.get_block_by_hash(&proposal)?.is_some(),

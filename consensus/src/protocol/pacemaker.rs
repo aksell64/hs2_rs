@@ -1,4 +1,3 @@
-use crate::types::message::{Message, Recipient};
 use crate::protocol::effects::{Effect, send_to, send_to_each};
 use crate::protocol::leaders::LeaderPolicy;
 use crate::protocol::timeouts::TimeoutPolicy;
@@ -7,12 +6,14 @@ use crate::timer::service::TimerCommand;
 use crate::types::View;
 use crate::types::block::Command;
 use crate::types::certificate::{BlockQC, TimeoutQC};
-use crate::types::clock::{Clock, ClockSource};
+use crate::types::clock::Clock;
 use crate::types::crypto::Notary;
+use crate::types::message::{Message, Recipient};
 use crate::types::wish::Wish;
 use codec::{Decode, Encode};
 use hotstuff_crypto::sign::Scheme;
 use hotstuff_types::node::NodeID;
+use std::marker::PhantomData;
 
 pub enum PacemakerInput<S: Scheme> {
     ReceivedQC(BlockQC<S>),
@@ -65,24 +66,22 @@ impl<S: Scheme, C: Command, CL: Clock> PacemakerResult<S, C, CL> {
     }
 }
 
-pub struct Pacemaker<S: Scheme, TP: TimeoutPolicy<CS::Clock>, CS: ClockSource, LP: LeaderPolicy> {
+pub struct Pacemaker<S: Scheme, TP: TimeoutPolicy<CL>, CL: Clock, LP: LeaderPolicy> {
     notary: Notary<S>,
     id: NodeID,
-    source: CS,
+    _clock: PhantomData<CL>,
     policy: TP,
     leaders: LP,
 }
 
 type PacemakerApply<S, C, CL> = Result<PacemakerResult<S, C, CL>, KVError>;
 
-impl<S: Scheme, TP: TimeoutPolicy<CS::Clock>, CS: ClockSource, LP: LeaderPolicy>
-    Pacemaker<S, TP, CS, LP>
-{
-    pub fn new(notary: Notary<S>, id: NodeID, source: CS, policy: TP, leaders: LP) -> Self {
+impl<S: Scheme, TP: TimeoutPolicy<CL>, CL: Clock, LP: LeaderPolicy> Pacemaker<S, TP, CL, LP> {
+    pub fn new(notary: Notary<S>, id: NodeID, policy: TP, leaders: LP) -> Self {
         Self {
             notary,
             id,
-            source,
+            _clock: PhantomData,
             policy,
             leaders,
         }
@@ -91,14 +90,15 @@ impl<S: Scheme, TP: TimeoutPolicy<CS::Clock>, CS: ClockSource, LP: LeaderPolicy>
     pub fn apply<C: Command, DB: ReadWriteStorage<S, C>>(
         &mut self,
         storage: &mut DB,
+        now: CL,
         event: PacemakerInput<S>,
-    ) -> PacemakerApply<S, C, CS::Clock> {
+    ) -> PacemakerApply<S, C, CL> {
         match event {
-            PacemakerInput::ReceivedQC(qc) => self.process_qc(storage, qc),
-            PacemakerInput::ViewTimerExpired(view) => self.on_timer_expired(storage, view),
+            PacemakerInput::ReceivedQC(qc) => self.process_qc(storage, now, qc),
+            PacemakerInput::ViewTimerExpired(view) => self.on_timer_expired(storage, now, view),
             PacemakerInput::LockTimerExpired(view) => self.on_lock_timer_expired(storage, view),
-            PacemakerInput::ReceivedTC(tc) => self.on_receive_tc(storage, tc),
-            PacemakerInput::ReceivedStatus(status) => self.on_receive_status(storage, status),
+            PacemakerInput::ReceivedTC(tc) => self.on_receive_tc(storage, now, tc),
+            PacemakerInput::ReceivedStatus(status) => self.on_receive_status(storage, now, status),
         }
     }
 
@@ -117,15 +117,16 @@ impl<S: Scheme, TP: TimeoutPolicy<CS::Clock>, CS: ClockSource, LP: LeaderPolicy>
     fn process_qc<C: Command, DB: ReadWriteStorage<S, C>>(
         &mut self,
         storage: &mut DB,
+        now: CL,
         qc: BlockQC<S>,
-    ) -> PacemakerApply<S, C, CS::Clock> {
+    ) -> PacemakerApply<S, C, CL> {
         if !self.notary.verify_qc(&qc) || qc.view() <= storage.get_high_qc()?.view() {
             return Ok(PacemakerResult::new(PacemakerOutput::NoPacemakerOutput));
         }
         storage.update_high_qc(qc.clone())?;
         if qc.view() >= storage.get_cur_view()? {
             let next_view = qc.view() + 1;
-            let advanced = self.advance_view(storage, next_view)?;
+            let advanced = self.advance_view(storage, now, next_view)?;
             if self.leaders.is_epoch_start(next_view) {
                 Ok(advanced.with_effects(vec![send_to(Recipient::All, Message::QCMsg(qc))]))
             } else {
@@ -139,8 +140,9 @@ impl<S: Scheme, TP: TimeoutPolicy<CS::Clock>, CS: ClockSource, LP: LeaderPolicy>
     fn advance_view<C: Command, DB: ReadWriteStorage<S, C>>(
         &mut self,
         storage: &mut DB,
+        now: CL,
         view: View,
-    ) -> PacemakerApply<S, C, CS::Clock> {
+    ) -> PacemakerApply<S, C, CL> {
         let previous = storage.get_cur_view()?;
         if view <= previous {
             return Ok(PacemakerResult::new(PacemakerOutput::NoPacemakerOutput));
@@ -148,7 +150,6 @@ impl<S: Scheme, TP: TimeoutPolicy<CS::Clock>, CS: ClockSource, LP: LeaderPolicy>
         storage.update_cur_view(view)?;
         storage.update_cur_leader(self.leader(view))?;
         storage.clear_statuses(previous)?;
-        let start = self.source.now();
         let mut timers = vec![
             Effect::Timer(TimerCommand::ClearLockTimer(previous)),
             Effect::Timer(TimerCommand::ClearViewTimersBelow(view)),
@@ -159,11 +160,11 @@ impl<S: Scheme, TP: TimeoutPolicy<CS::Clock>, CS: ClockSource, LP: LeaderPolicy>
             let deadlines = self.policy.epoch_deadlines(
                 self.leaders.epoch_start(view),
                 view..=self.leaders.epoch_end(view),
-                start,
+                now,
             );
             timers.push(Effect::Timer(TimerCommand::SetEpochTimers(deadlines)));
         }
-        let entered = self.enter_view(storage, view, start)?;
+        let entered = self.enter_view(storage, view, now)?;
         Ok(entered.with_effects(timers))
     }
 
@@ -171,8 +172,8 @@ impl<S: Scheme, TP: TimeoutPolicy<CS::Clock>, CS: ClockSource, LP: LeaderPolicy>
         &mut self,
         storage: &mut DB,
         view: View,
-        start: CS::Clock,
-    ) -> PacemakerApply<S, C, CS::Clock> {
+        now: CL,
+    ) -> PacemakerApply<S, C, CL> {
         if view != storage.get_cur_view()? {
             return Ok(PacemakerResult::new(PacemakerOutput::NoPacemakerOutput));
         }
@@ -183,7 +184,7 @@ impl<S: Scheme, TP: TimeoutPolicy<CS::Clock>, CS: ClockSource, LP: LeaderPolicy>
                 return Ok(PacemakerResult::new(PacemakerOutput::ProposeNow(view)));
             }
             storage.insert_status(self.id, view)?;
-            let lock = self.policy.lock_deadline(view, start);
+            let lock = self.policy.lock_deadline(view, now);
             let lock_timer = Effect::Timer(TimerCommand::SetLockTimer(lock));
             return Ok(PacemakerResult::new(PacemakerOutput::ViewAdvanced(view))
                 .with_effects(vec![lock_timer]));
@@ -212,7 +213,7 @@ impl<S: Scheme, TP: TimeoutPolicy<CS::Clock>, CS: ClockSource, LP: LeaderPolicy>
         &mut self,
         storage: &mut DB,
         view: View,
-    ) -> PacemakerApply<S, C, CS::Clock> {
+    ) -> PacemakerApply<S, C, CL> {
         if view != storage.get_cur_view()? || !self.is_leader(view) {
             return Ok(PacemakerResult::new(PacemakerOutput::NoPacemakerOutput));
         }
@@ -223,14 +224,15 @@ impl<S: Scheme, TP: TimeoutPolicy<CS::Clock>, CS: ClockSource, LP: LeaderPolicy>
     fn on_timer_expired<C: Command, DB: ReadWriteStorage<S, C>>(
         &mut self,
         storage: &mut DB,
+        now: CL,
         view: View,
-    ) -> PacemakerApply<S, C, CS::Clock> {
+    ) -> PacemakerApply<S, C, CL> {
         if view != storage.get_cur_view()? {
             return Ok(PacemakerResult::new(PacemakerOutput::NoPacemakerOutput));
         }
         let next = view + 1;
         if !self.leaders.is_epoch_start(next) {
-            return self.advance_view(storage, next);
+            return self.advance_view(storage, now, next);
         }
         if storage.exists_wish(next)? {
             return Ok(PacemakerResult::new(PacemakerOutput::NoPacemakerOutput));
@@ -249,8 +251,9 @@ impl<S: Scheme, TP: TimeoutPolicy<CS::Clock>, CS: ClockSource, LP: LeaderPolicy>
     fn on_receive_tc<C: Command, DB: ReadWriteStorage<S, C>>(
         &mut self,
         storage: &mut DB,
+        now: CL,
         tc: TimeoutQC<S>,
-    ) -> PacemakerApply<S, C, CS::Clock> {
+    ) -> PacemakerApply<S, C, CL> {
         if !self.notary.verify_qc(&tc) || storage.exists_relayed_tc(tc.view())? {
             return Ok(PacemakerResult::new(PacemakerOutput::NoPacemakerOutput));
         }
@@ -261,19 +264,20 @@ impl<S: Scheme, TP: TimeoutPolicy<CS::Clock>, CS: ClockSource, LP: LeaderPolicy>
         } else {
             send_to_each(leaders, || Message::TCMsg(tc.clone()))
         };
-        let advanced = self.advance_view(storage, tc.view())?;
+        let advanced = self.advance_view(storage, now, tc.view())?;
         Ok(advanced.with_effects(relay))
     }
 
     fn on_receive_status<C: Command, DB: ReadWriteStorage<S, C>>(
         &mut self,
         storage: &mut DB,
+        now: CL,
         status: Status<S>,
-    ) -> PacemakerApply<S, C, CS::Clock> {
+    ) -> PacemakerApply<S, C, CL> {
         if !self.is_leader(status.view) || !self.notary.verify_qc(&status.qc) {
             return Ok(PacemakerResult::new(PacemakerOutput::NoPacemakerOutput));
         }
-        let result = self.process_qc(storage, status.qc)?;
+        let result = self.process_qc(storage, now, status.qc)?;
         if status.view == storage.get_cur_view()? {
             storage.insert_status(status.sender, status.view)?;
         }
@@ -281,17 +285,18 @@ impl<S: Scheme, TP: TimeoutPolicy<CS::Clock>, CS: ClockSource, LP: LeaderPolicy>
     }
 }
 
-impl<S: Scheme, TP: TimeoutPolicy<CS::Clock>, CS: ClockSource, LP: LeaderPolicy>
-    crate::protocol::traits::Pacemaker<S> for Pacemaker<S, TP, CS, LP>
+impl<S: Scheme, TP: TimeoutPolicy<CL>, CL: Clock, LP: LeaderPolicy>
+    crate::protocol::traits::Pacemaker<S> for Pacemaker<S, TP, CL, LP>
 {
-    type Clock = CS::Clock;
+    type Clock = CL;
 
     fn apply<C: Command, DB: ReadWriteStorage<S, C>>(
         &mut self,
         storage: &mut DB,
+        now: CL,
         event: PacemakerInput<S>,
     ) -> PacemakerApply<S, C, Self::Clock> {
-        Pacemaker::apply(self, storage, event)
+        Pacemaker::apply(self, storage, now, event)
     }
 
     fn leader(&self, view: View) -> NodeID {

@@ -1,4 +1,3 @@
-use crate::types::message::{Envelope, Message, Recipient};
 use crate::protocol::collector::CollectorInput::GenericVoteInput;
 use crate::protocol::collector::{
     Collector, CollectorInput, CollectorOutput, GenericCollectorOutput, TimeoutCollectorOutput,
@@ -16,9 +15,9 @@ use crate::timer::service::TimerCommand;
 use crate::types::View;
 use crate::types::block::{Block, Command, Proposal};
 use crate::types::certificate::{BlockQC, SignedVote, SignedWish, TimeoutQC};
-use crate::types::clock::{Clock, ClockSource};
+use crate::types::clock::Clock;
 use crate::types::crypto::Notary;
-use crate::types::mempool::Mempool;
+use crate::types::message::{Envelope, Message, Recipient};
 use crate::types::vote::Vote;
 use codec::{Decode, Encode};
 use hotstuff_crypto::sign::Scheme;
@@ -26,7 +25,7 @@ use hotstuff_types::node::NodeID;
 use std::marker::PhantomData;
 
 #[derive(Encode, Decode)]
-pub enum DriverInput<S: Scheme, C: Command> {
+pub enum StateMachineInput<S: Scheme, C: Command> {
     NewProposal {
         sender: NodeID,
         proposal: Proposal<S, C>,
@@ -39,9 +38,13 @@ pub enum DriverInput<S: Scheme, C: Command> {
     ViewTimerFired(View),
     LockTimerFired(View),
     BlockSynced(Block<S, C>),
+    NewCmd {
+        view: View,
+        cmd: C,
+    },
 }
 
-impl<S: Scheme, C: Command> Clone for DriverInput<S, C> {
+impl<S: Scheme, C: Command> Clone for StateMachineInput<S, C> {
     fn clone(&self) -> Self {
         match self {
             Self::NewProposal { sender, proposal } => Self::NewProposal {
@@ -56,16 +59,21 @@ impl<S: Scheme, C: Command> Clone for DriverInput<S, C> {
             Self::ViewTimerFired(view) => Self::ViewTimerFired(*view),
             Self::LockTimerFired(view) => Self::LockTimerFired(*view),
             Self::BlockSynced(block) => Self::BlockSynced(block.clone()),
+            Self::NewCmd { view, cmd } => Self::NewCmd {
+                view: *view,
+                cmd: cmd.clone(),
+            },
         }
     }
 }
 
-pub struct DriverResult<S: Scheme, C: Command, CL: Clock> {
+pub struct StateMachineResult<S: Scheme, C: Command, CL: Clock> {
     pub net: Vec<Envelope<S, C>>,
     pub timers: Vec<TimerCommand<CL>>,
-    pub replay: Vec<DriverInput<S, C>>,
+    pub replay: Vec<StateMachineInput<S, C>>,
     pub sync: Vec<S::Digest>,
     pub committed: Vec<Block<S, C>>,
+    pub request_cmd: Option<View>,
 }
 
 enum Task<S: Scheme, C: Command> {
@@ -105,7 +113,7 @@ impl<S: Scheme, C: Command> TasksStack<S, C> {
     }
 }
 
-pub struct Driver<
+pub struct StateMachine<
     S: Scheme,
     C: Command,
     CO: traits::Consensus<S>,
@@ -119,14 +127,14 @@ pub struct Driver<
     _command: PhantomData<C>,
 }
 
-impl<S: Scheme, C: Command, TP: TimeoutPolicy<CS::Clock>, CS: ClockSource, LP: LeaderPolicy>
-    Driver<S, C, Consensus<S>, Pacemaker<S, TP, CS, LP>, Collector<S>>
+impl<S: Scheme, C: Command, TP: TimeoutPolicy<CL>, CL: Clock, LP: LeaderPolicy>
+    StateMachine<S, C, Consensus<S>, Pacemaker<S, TP, CL, LP>, Collector<S>>
 {
-    pub fn new(notary: Notary<S>, id: NodeID, source: CS, policy: TP, leaders: LP) -> Self {
+    pub fn new(notary: Notary<S>, id: NodeID, policy: TP, leaders: LP) -> Self {
         Self::with_components(
             notary.clone(),
             Consensus::new(notary.clone()),
-            Pacemaker::new(notary.clone(), id, source, policy, leaders),
+            Pacemaker::new(notary.clone(), id, policy, leaders),
             Collector::new(notary),
         )
     }
@@ -138,7 +146,7 @@ impl<
     CO: traits::Consensus<S>,
     PM: traits::Pacemaker<S>,
     CL: traits::Collector<S>,
-> Driver<S, C, CO, PM, CL>
+> StateMachine<S, C, CO, PM, CL>
 {
     pub fn with_components(notary: Notary<S>, consensus: CO, pacemaker: PM, collector: CL) -> Self {
         Self {
@@ -150,23 +158,24 @@ impl<
         }
     }
 
-    pub fn apply<DB: ReadWriteStorage<S, C>, M: Mempool<C>>(
+    pub fn apply<DB: ReadWriteStorage<S, C>>(
         &mut self,
         storage: &mut DB,
-        mempool: &mut M,
-        input: DriverInput<S, C>,
-    ) -> Result<DriverResult<S, C, PM::Clock>, KVError> {
-        let mut result = DriverResult {
+        now: PM::Clock,
+        input: StateMachineInput<S, C>,
+    ) -> Result<StateMachineResult<S, C, PM::Clock>, KVError> {
+        let mut result = StateMachineResult {
             net: Vec::new(),
             timers: Vec::new(),
             replay: Vec::new(),
             sync: Vec::new(),
             committed: Vec::new(),
+            request_cmd: None,
         };
         let mut stack = self.prepare_event(storage, input, &mut result)?;
         while let Some(task) = stack.pop() {
-            if let Some(out) = self.process_input(storage, task, &mut result)? {
-                stack.extend(self.process_out(storage, mempool, out, &mut result)?);
+            if let Some(out) = self.process_input(storage, now, task, &mut result)? {
+                stack.extend(self.process_out(storage, out, &mut result)?);
             }
         }
         Ok(result)
@@ -175,30 +184,47 @@ impl<
     fn prepare_event<DB: ReadWriteStorage<S, C>>(
         &mut self,
         storage: &mut DB,
-        event: DriverInput<S, C>,
-        result: &mut DriverResult<S, C, PM::Clock>,
+        event: StateMachineInput<S, C>,
+        result: &mut StateMachineResult<S, C, PM::Clock>,
     ) -> Result<TasksStack<S, C>, KVError> {
         let tasks = match event {
-            DriverInput::NewProposal { sender, proposal } => {
+            StateMachineInput::NewProposal { sender, proposal } => {
                 self.tasks_from_new_proposal(storage, sender, proposal, result)?
             }
-            DriverInput::NewVote(signed_vote) => self.tasks_from_new_vote(storage, signed_vote)?,
-            DriverInput::NewWish(signed_wish) => self.tasks_from_new_wish(signed_wish),
-            DriverInput::NewStatus(status) => {
+            StateMachineInput::NewVote(signed_vote) => {
+                self.tasks_from_new_vote(storage, signed_vote)?
+            }
+            StateMachineInput::NewWish(signed_wish) => self.tasks_from_new_wish(signed_wish),
+            StateMachineInput::NewStatus(status) => {
                 self.tasks_from_new_status(storage, status, result)?
             }
-            DriverInput::NewTC(tc) => {
+            StateMachineInput::NewTC(tc) => {
                 TasksStack::from_vec(vec![Task::Pacemaker(PacemakerInput::ReceivedTC(tc))])
             }
-            DriverInput::NewQC(qc) => self.tasks_from_new_qc(storage, qc, result)?,
-            DriverInput::ViewTimerFired(view) => TasksStack::from_vec(vec![Task::Pacemaker(
+            StateMachineInput::NewQC(qc) => self.tasks_from_new_qc(storage, qc, result)?,
+            StateMachineInput::ViewTimerFired(view) => TasksStack::from_vec(vec![Task::Pacemaker(
                 PacemakerInput::ViewTimerExpired(view),
             )]),
-            DriverInput::LockTimerFired(view) => TasksStack::from_vec(vec![Task::Pacemaker(
+            StateMachineInput::LockTimerFired(view) => TasksStack::from_vec(vec![Task::Pacemaker(
                 PacemakerInput::LockTimerExpired(view),
             )]),
-            DriverInput::BlockSynced(block) => {
+            StateMachineInput::BlockSynced(block) => {
                 self.tasks_from_synced_block(storage, block, result)?
+            }
+            StateMachineInput::NewCmd { view, cmd } => {
+                if storage.get_pending_proposal_view()? != Some(view) {
+                    return Ok(TasksStack::empty());
+                }
+                storage.update_pending_proposal_view(None)?;
+                if view != storage.get_cur_view()?
+                    || view <= storage.get_proposed_view()?
+                    || !self.pacemaker.is_leader(view)
+                {
+                    return Ok(TasksStack::empty());
+                }
+                TasksStack::from_vec(vec![Task::Consensus(ConsensusInput::MakeProposal(
+                    ProposeRequest { view, cmd },
+                ))])
             }
         };
         Ok(tasks)
@@ -207,11 +233,12 @@ impl<
     fn process_input<DB: ReadWriteStorage<S, C>>(
         &mut self,
         storage: &mut DB,
+        now: PM::Clock,
         task: Task<S, C>,
-        result: &mut DriverResult<S, C, PM::Clock>,
+        result: &mut StateMachineResult<S, C, PM::Clock>,
     ) -> TaskApply<S, C> {
         match task {
-            Task::Pacemaker(input) => self.call_pacemaker(storage, input, result),
+            Task::Pacemaker(input) => self.call_pacemaker(storage, now, input, result),
             Task::Consensus(input) => self.call_consensus(storage, input),
             Task::Collector(input) => Ok(Some(TaskOut::Collector(
                 self.collector.apply(storage, input)?,
@@ -228,18 +255,23 @@ impl<
         }
     }
 
-    fn process_out<DB: ReadWriteStorage<S, C>, M: Mempool<C>>(
+    fn process_out<DB: ReadWriteStorage<S, C>>(
         &mut self,
         storage: &mut DB,
-        mempool: &mut M,
         output: TaskOut<S, C>,
-        result: &mut DriverResult<S, C, PM::Clock>,
+        result: &mut StateMachineResult<S, C, PM::Clock>,
     ) -> Result<TasksStack<S, C>, KVError> {
         let tasks = match output {
             TaskOut::Pacemaker(PacemakerOutput::ProposeNow(view)) => {
-                let request = Self::propose_request(mempool, view);
                 result.replay.extend(storage.take_inputs_up_to_view(view)?);
-                TasksStack::from_vec(vec![Task::Consensus(ConsensusInput::MakeProposal(request))])
+                if view == storage.get_cur_view()?
+                    && view > storage.get_proposed_view()?
+                    && storage.get_pending_proposal_view()? != Some(view)
+                {
+                    storage.update_pending_proposal_view(Some(view))?;
+                    result.request_cmd = Some(view);
+                }
+                TasksStack::empty()
             }
             TaskOut::Pacemaker(PacemakerOutput::ViewAdvanced(view)) => {
                 result.replay.extend(storage.take_inputs_up_to_view(view)?);
@@ -269,7 +301,7 @@ impl<
             TaskOut::Collector(CollectorOutput::GenericOutput(GenericCollectorOutput::Ready(
                 qc,
             ))) => {
-                result.replay.push(DriverInput::NewQC(qc));
+                result.replay.push(StateMachineInput::NewQC(qc));
                 TasksStack::empty()
             }
             TaskOut::Collector(CollectorOutput::GenericOutput(
@@ -289,7 +321,7 @@ impl<
         &mut self,
         storage: &mut DB,
         block: Block<S, C>,
-        result: &mut DriverResult<S, C, PM::Clock>,
+        result: &mut StateMachineResult<S, C, PM::Clock>,
     ) -> Result<TasksStack<S, C>, KVError> {
         if !self.notary.verify_block_hash(&block)
             || !self.notary.verify_qc(&block.justify)
@@ -314,7 +346,7 @@ impl<
         storage: &mut DB,
         sender: NodeID,
         proposal: Proposal<S, C>,
-        result: &mut DriverResult<S, C, PM::Clock>,
+        result: &mut StateMachineResult<S, C, PM::Clock>,
     ) -> Result<TasksStack<S, C>, KVError> {
         if sender != self.pacemaker.leader(proposal.view)
             || !self.notary.verify_block_hash(&proposal.block)
@@ -325,7 +357,8 @@ impl<
             return Ok(TasksStack::empty());
         }
         if let Some(missing) = Self::check_missing_parent(storage, proposal.block.parent)? {
-            storage.buffer_for_block(missing, DriverInput::NewProposal { sender, proposal })?;
+            storage
+                .buffer_for_block(missing, StateMachineInput::NewProposal { sender, proposal })?;
             result.sync.push(missing);
             return Ok(TasksStack::empty());
         }
@@ -340,8 +373,10 @@ impl<
         }
 
         if proposal.view > storage.get_cur_view()? {
-            storage
-                .buffer_for_view(proposal.view, DriverInput::NewProposal { sender, proposal })?;
+            storage.buffer_for_view(
+                proposal.view,
+                StateMachineInput::NewProposal { sender, proposal },
+            )?;
 
             return Ok(TasksStack::from_vec(vec![Task::Pacemaker(
                 PacemakerInput::ReceivedQC(justify),
@@ -358,20 +393,20 @@ impl<
         &mut self,
         storage: &mut DB,
         status: Status<S>,
-        result: &mut DriverResult<S, C, PM::Clock>,
+        result: &mut StateMachineResult<S, C, PM::Clock>,
     ) -> Result<TasksStack<S, C>, KVError> {
         if !self.pacemaker.is_leader(status.view) || !self.notary.verify_qc(&status.qc) {
             return Ok(TasksStack::empty());
         }
         if let Some(missing) = Self::check_missing_parent(storage, status.qc.block())? {
-            storage.buffer_for_block(missing, DriverInput::NewStatus(status))?;
+            storage.buffer_for_block(missing, StateMachineInput::NewStatus(status))?;
             result.sync.push(missing);
             return Ok(TasksStack::empty());
         }
 
         if status.view > storage.get_cur_view()? {
             let status_qc = status.qc.clone();
-            storage.buffer_for_view(status.view, DriverInput::NewStatus(status))?;
+            storage.buffer_for_view(status.view, StateMachineInput::NewStatus(status))?;
             return Ok(TasksStack::from_vec(vec![Task::Pacemaker(
                 PacemakerInput::ReceivedQC(status_qc),
             )]));
@@ -386,13 +421,13 @@ impl<
         &mut self,
         storage: &mut DB,
         qc: BlockQC<S>,
-        result: &mut DriverResult<S, C, PM::Clock>,
+        result: &mut StateMachineResult<S, C, PM::Clock>,
     ) -> Result<TasksStack<S, C>, KVError> {
         if !self.notary.verify_qc(&qc) {
             return Ok(TasksStack::empty());
         }
         if let Some(missing) = Self::check_missing_parent(storage, qc.block())? {
-            storage.buffer_for_block(missing, DriverInput::NewQC(qc))?;
+            storage.buffer_for_block(missing, StateMachineInput::NewQC(qc))?;
             result.sync.push(missing);
             return Ok(TasksStack::empty());
         }
@@ -415,7 +450,7 @@ impl<
         }
 
         if signed_vote.view() > storage.get_cur_view()? {
-            storage.buffer_for_view(signed_vote.view(), DriverInput::NewVote(signed_vote))?;
+            storage.buffer_for_view(signed_vote.view(), StateMachineInput::NewVote(signed_vote))?;
             return Ok(TasksStack::empty());
         }
 
@@ -439,10 +474,17 @@ impl<
     fn call_pacemaker<DB: ReadWriteStorage<S, C>>(
         &mut self,
         storage: &mut DB,
+        now: PM::Clock,
         input: PacemakerInput<S>,
-        result: &mut DriverResult<S, C, PM::Clock>,
+        result: &mut StateMachineResult<S, C, PM::Clock>,
     ) -> TaskApply<S, C> {
-        let called = self.pacemaker.apply(storage, input)?;
+        let called = self.pacemaker.apply(storage, now, input)?;
+        if let Some(view) = storage.get_pending_proposal_view()? {
+            if view != storage.get_cur_view()? {
+                storage.update_pending_proposal_view(None)?;
+                result.request_cmd = None;
+            }
+        }
         for effect in called.effects {
             match effect {
                 Effect::Send(envelope) => result.net.push(envelope),
@@ -481,7 +523,7 @@ impl<
     fn commit_blocks<DB: ReadWriteStorage<S, C>>(
         storage: &mut DB,
         blocks: Vec<Block<S, C>>,
-        result: &mut DriverResult<S, C, PM::Clock>,
+        result: &mut StateMachineResult<S, C, PM::Clock>,
     ) -> TaskApply<S, C> {
         for block in blocks {
             storage.commit_block(&block)?;
@@ -495,7 +537,7 @@ impl<
         storage: &mut DB,
         vote: Vote<S>,
         block: Block<S, C>,
-        result: &mut DriverResult<S, C, PM::Clock>,
+        result: &mut StateMachineResult<S, C, PM::Clock>,
     ) -> Result<TasksStack<S, C>, KVError> {
         let leader = self.pacemaker.leader(vote.view + 1);
         let hash = block.hash;
@@ -512,12 +554,5 @@ impl<
         ]);
         result.replay.extend(storage.take_inputs_for_block(hash)?);
         Ok(TasksStack::from_vec(tasks))
-    }
-
-    fn propose_request<M: Mempool<C>>(mempool: &mut M, view: View) -> ProposeRequest<C> {
-        ProposeRequest {
-            cmd: mempool.next_command(),
-            view,
-        }
     }
 }

@@ -14,16 +14,16 @@ witnesses: direct_link_mattered_witness
 Status: success: `safety_inv` holds, `direct_link_mattered_witness` in 0 of 300 traces — with `justify` always on the direct parent the check is redundant.
 
 ```diff
---- driver.qnt
+--- sm.qnt
        | Propose(proposal) =>
-         val result = driver_no_change(proposed.driver, kv, proposed.generator)
+         val result = state_machine_no_change(proposed.sm, kv, proposed.generator)
 -        add_net_msg(All, ProposalMsg(proposal), result)
 +        if (is_byzantine(d.pacemaker.id))
-+          val generated = generate_block(result.generator, proposal.block.parent, proposal.block.justify, proposal.block.height)
++          val generated = generate_next_block(result.generator, proposal.block.parent, proposal.block.justify, proposal.block.height)
 +          val other = proposal.with("block", generated.block)
-+          val consensus = result.driver.consensus
++          val consensus = result.sm.consensus
 +          val counted = result.with("generator", generated.generator)
-+            .with("driver", result.driver.with("consensus", consensus.with("deviations", consensus.deviations + 1)))
++            .with("sm", result.sm.with("consensus", consensus.with("deviations", consensus.deviations + 1)))
 +          0.to(committee_size - 1).fold(counted, (r, n) =>
 +            val first = if (n % 2 == 0) proposal else other
 +            val second = if (n % 2 == 0) other else proposal
@@ -41,7 +41,7 @@ Status: success: `safety_inv` holds, `direct_link_mattered_witness` in 0 of 300 
 +commit_up_to(locked.with("deviations", locked.deviations + (if (b_prime.parent != b.hash) 1 else 0)), b, kv, generator)
 
 --- main.qnt
-+  val direct_link_mattered_witness = CORRECT.exists(id => nodes_states.get(id).driver.consensus.deviations > 0)
++  val direct_link_mattered_witness = CORRECT.exists(id => nodes_states.get(id).sm.consensus.deviations > 0)
 +
    val safety_inv = and {
 ```

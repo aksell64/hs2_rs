@@ -6,7 +6,7 @@ use hotstuff_consensus::mocks::scheme::{TestScheme, qc};
 use hotstuff_consensus::mocks::timeouts::FixedPolicy;
 use hotstuff_consensus::node::{Client, Node};
 use hotstuff_consensus::protocol::leaders::RoundRobin;
-use hotstuff_consensus::sm::NodeError;
+use hotstuff_consensus::executor::ExecutorError;
 use hotstuff_consensus::storage::kv_storage::KVStorage;
 use hotstuff_consensus::timer::service::{TokioSource, TokioTimerService};
 use hotstuff_consensus::types::block::{Block, Command};
@@ -82,7 +82,7 @@ pub struct Tob {
     id: NodeID,
     client: Client<Batch>,
     deliveries: mpsc::UnboundedReceiver<Message>,
-    node: JoinHandle<Result<(), NodeError>>,
+    node: JoinHandle<Result<(), ExecutorError>>,
 }
 
 impl Tob {
@@ -120,7 +120,7 @@ pub fn genesis(n: u32) -> GenesisConfig<TestScheme, Batch> {
     }
 }
 
-pub fn spawn_cluster(n: u32) -> Result<Vec<Tob>, NodeError> {
+pub fn spawn_cluster(n: u32) -> Result<Vec<Tob>, ExecutorError> {
     MemoryNetwork::connect((0..n).map(NodeID::from))
         .into_iter()
         .map(|network| {

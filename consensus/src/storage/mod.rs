@@ -4,7 +4,7 @@ pub mod staged;
 
 pub use kv::KVError;
 
-use crate::protocol::driver::DriverInput;
+use crate::protocol::sm::StateMachineInput;
 use crate::types::View;
 use crate::types::block::{Block, Command};
 use crate::types::certificate::{BlockQC, SignedVote, SignedWish, TimeoutQC};
@@ -49,6 +49,7 @@ pub trait ReadStorage<S: Scheme, C: Command> {
     fn get_cur_view(&self) -> Result<View, KVError>;
     fn get_cur_leader(&self) -> Result<NodeID, KVError>;
     fn get_proposed_view(&self) -> Result<View, KVError>;
+    fn get_pending_proposal_view(&self) -> Result<Option<View>, KVError>;
     fn get_scheduled_epoch(&self) -> Result<Option<View>, KVError>;
     fn get_lock_expired(&self) -> Result<View, KVError>;
     fn get_statuses_count(&self, view: View) -> Result<usize, KVError>;
@@ -58,11 +59,11 @@ pub trait ReadStorage<S: Scheme, C: Command> {
     fn get_inputs_up_to_view(
         &self,
         view: View,
-    ) -> Result<Vec<(View, u64, DriverInput<S, C>)>, KVError>;
+    ) -> Result<Vec<(View, u64, StateMachineInput<S, C>)>, KVError>;
     fn get_inputs_for_block(
         &self,
         hash: S::Digest,
-    ) -> Result<Vec<(u64, DriverInput<S, C>)>, KVError>;
+    ) -> Result<Vec<(u64, StateMachineInput<S, C>)>, KVError>;
     fn get_block_branch(
         &self,
         block: Block<S, C>,
@@ -103,6 +104,7 @@ pub trait WriteStorage<S: Scheme, C: Command> {
     fn update_cur_view(&mut self, view: View) -> Result<(), KVError>;
     fn update_cur_leader(&mut self, leader: NodeID) -> Result<(), KVError>;
     fn update_proposed_view(&mut self, view: View) -> Result<(), KVError>;
+    fn update_pending_proposal_view(&mut self, view: Option<View>) -> Result<(), KVError>;
     fn update_scheduled_epoch(&mut self, epoch: View) -> Result<(), KVError>;
     fn update_lock_expired(&mut self, view: View) -> Result<(), KVError>;
     fn insert_status(&mut self, node_id: NodeID, view: View) -> Result<(), KVError>;
@@ -114,13 +116,13 @@ pub trait WriteStorage<S: Scheme, C: Command> {
         &mut self,
         view: View,
         id: u64,
-        input: &DriverInput<S, C>,
+        input: &StateMachineInput<S, C>,
     ) -> Result<(), KVError>;
     fn insert_input_for_block(
         &mut self,
         hash: S::Digest,
         id: u64,
-        input: &DriverInput<S, C>,
+        input: &StateMachineInput<S, C>,
     ) -> Result<(), KVError>;
     fn clear_inputs_up_to_view(&mut self, view: View) -> Result<(), KVError>;
     fn clear_inputs_for_block(&mut self, hash: S::Digest) -> Result<(), KVError>;
@@ -128,7 +130,11 @@ pub trait WriteStorage<S: Scheme, C: Command> {
 }
 
 pub trait ReadWriteStorage<S: Scheme, C: Command>: ReadStorage<S, C> + WriteStorage<S, C> {
-    fn buffer_for_view(&mut self, view: View, input: DriverInput<S, C>) -> Result<(), KVError> {
+    fn buffer_for_view(
+        &mut self,
+        view: View,
+        input: StateMachineInput<S, C>,
+    ) -> Result<(), KVError> {
         let id = self.get_next_input_id()?;
         let next = id.checked_add(1).ok_or_else(|| {
             KVError::Backend(std::io::Error::other("buffered input sequence exhausted").into())
@@ -140,7 +146,7 @@ pub trait ReadWriteStorage<S: Scheme, C: Command>: ReadStorage<S, C> + WriteStor
     fn buffer_for_block(
         &mut self,
         hash: S::Digest,
-        input: DriverInput<S, C>,
+        input: StateMachineInput<S, C>,
     ) -> Result<(), KVError> {
         let id = self.get_next_input_id()?;
         let next = id.checked_add(1).ok_or_else(|| {
@@ -150,7 +156,10 @@ pub trait ReadWriteStorage<S: Scheme, C: Command>: ReadStorage<S, C> + WriteStor
         self.update_next_input_id(next)
     }
 
-    fn take_inputs_up_to_view(&mut self, view: View) -> Result<Vec<DriverInput<S, C>>, KVError> {
+    fn take_inputs_up_to_view(
+        &mut self,
+        view: View,
+    ) -> Result<Vec<StateMachineInput<S, C>>, KVError> {
         let inputs = self.get_inputs_up_to_view(view)?;
         self.clear_inputs_up_to_view(view)?;
         Ok(inputs.into_iter().map(|(_, _, input)| input).collect())
@@ -159,7 +168,7 @@ pub trait ReadWriteStorage<S: Scheme, C: Command>: ReadStorage<S, C> + WriteStor
     fn take_inputs_for_block(
         &mut self,
         hash: S::Digest,
-    ) -> Result<Vec<DriverInput<S, C>>, KVError> {
+    ) -> Result<Vec<StateMachineInput<S, C>>, KVError> {
         let inputs = self.get_inputs_for_block(hash)?;
         self.clear_inputs_for_block(hash)?;
         Ok(inputs.into_iter().map(|(_, input)| input).collect())

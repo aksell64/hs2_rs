@@ -1,14 +1,15 @@
+use crate::adversary::Adversary;
+use crate::delivery::{DeliveryPolicy, StableDelay};
+use crate::simulator::Simulator;
+use crate::types::{
+    Context, GlobalState, ManualClock, NodeEffects, NodeStorage, Replica, ReplicaID,
+};
 use anyhow::{Context as _, Result, bail, ensure};
-use crate::adversary::{Adversary, DeliveryPolicy, StableDelay};
-use crate::simulator::{Context, GlobalState, ManualClock, NodeStorage, Simulator};
 use hotstuff_consensus::mocks::mempool::TestMempool;
 use hotstuff_consensus::mocks::scheme::{TestCommand, TestScheme};
 use hotstuff_consensus::types::block::Command;
-use hotstuff_consensus::types::crypto::Notary;
-use hotstuff_consensus::types::genesis::GenesisConfig;
 use hotstuff_consensus::types::mempool::Mempool;
 use hotstuff_crypto::sign::Scheme;
-use hotstuff_types::node::NodeID;
 use std::fmt::Debug;
 
 type Invariant<CS, S, C, M> = Box<dyn FnMut(&Context<'_, CS, S, C, M>) -> Result<()>>;
@@ -94,28 +95,16 @@ where
         Self { sim }
     }
 
-    pub fn stop_node(&mut self, node_id: NodeID) -> Result<NodeStorage> {
-        self.sim.stop_node(node_id)
-    }
-
-    pub fn recover_node_with<DP: DeliveryPolicy<CS, S, C, M>>(
+    pub fn schedule_restart(
         &mut self,
-        node_id: NodeID,
-        storage: NodeStorage,
-        notary: Notary<S>,
-        mempool: M,
-        genesis: GenesisConfig<S, C>,
-        env: &mut Env<CS, DP, S, C, M>,
+        replica_id: ReplicaID,
+        stop_at: CS::Clock,
+        recover_at: CS::Clock,
+        factory: impl FnOnce(NodeStorage, CS) -> Result<(Replica<CS, S, C, M>, NodeEffects<CS, S, C>)>
+        + 'static,
     ) -> Result<()> {
-        self.sim.recover_node_with(
-            node_id,
-            storage,
-            notary,
-            mempool,
-            genesis,
-            &mut env.adversary.delivery,
-        )?;
-        self.check(env)
+        self.sim
+            .schedule_restart(replica_id, stop_at, recover_at, factory)
     }
 
     pub fn note(&mut self, note: String) {
@@ -160,18 +149,22 @@ where
         until: Option<CS::Clock>,
     ) -> Result<()> {
         let committee_size = self.sim.state().committee_size();
-        env.adversary
-            .prepare_behaviors(committee_size, &self.sim.rng)?;
-        for id in env.adversary.byzantine.keys() {
+        for id in self.sim.state().replica_ids().filter(|id| id.instance > 0) {
             ensure!(
-                env.adversary.byzantine_nodes.contains(id),
-                "{id:?} has a byzantine behavior but is not declared in Adversary::new"
+                env.adversary.byzantine_nodes.contains(&id.node_id),
+                "{:?} has twins but is not declared Byzantine",
+                id.node_id
             );
         }
-        for id in env.adversary.mutations.keys() {
+        env.adversary.prepare_behaviors(
+            committee_size,
+            self.sim.state().replica_ids(),
+            &self.sim.rng,
+        )?;
+        for id in env.adversary.behaviors.keys() {
             ensure!(
-                u32::from(*id) < committee_size && !env.adversary.byzantine_nodes.contains(id),
-                "{id:?} has a mutation but is not a non-Byzantine committee member"
+                u32::from(id.node_id) < committee_size,
+                "{id:?} has a behavior but is outside the committee"
             );
         }
         self.sim.trace_behaviors(&env.adversary);
@@ -218,21 +211,5 @@ where
                 .with_context(|| format!("invariant violated at {:?}", context.state.now()))?;
         }
         Ok(())
-    }
-}
-
-impl<CS: ManualClock> Runner<CS>
-where
-    CS::Clock: Debug,
-{
-    pub fn recover_node<DP: DeliveryPolicy<CS>>(
-        &mut self,
-        node_id: NodeID,
-        storage: NodeStorage,
-        env: &mut Env<CS, DP>,
-    ) -> Result<()> {
-        self.sim
-            .recover_node(node_id, storage, &mut env.adversary.delivery)?;
-        self.check(env)
     }
 }

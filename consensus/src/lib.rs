@@ -3,7 +3,7 @@ pub mod types;
 pub mod blocksync;
 pub mod storage;
 pub mod network;
-pub mod sm;
+pub mod executor;
 pub mod timer;
 pub mod node;
 #[cfg(any(test, feature = "testing"))]

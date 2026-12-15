@@ -1,9 +1,9 @@
 module scenariosTest {
   import types.* from "./types"
-  import driver.* from "./driver"
+  import sm.* from "./sm"
   import effects.* from "./effects"
   import network.* from "./network"
-  import state_machine.* from "./sm"
+  import executor.* from "./executor"
   import pacemaker.* from "./pacemaker"
   import invariants.* from "./invariants"
   import blocksync.* from "./blocksync"
@@ -29,10 +29,10 @@ module scenariosTest {
     block_generator' = block_generator,
   }
 
-  def view_of(id: NodeID): View = nodes_states.get(id).driver.pacemaker.cur_view
-  def voted_of(id: NodeID): View = nodes_states.get(id).driver.consensus.voted_view
-  def high_qc_of(id: NodeID): CertifiedBlock = nodes_states.get(id).driver.pacemaker.get_high_qc()
-  def lock_of(id: NodeID): CertifiedBlock = nodes_states.get(id).driver.consensus.qc_lock
+  def view_of(id: NodeID): View = nodes_states.get(id).sm.pacemaker.cur_view
+  def voted_of(id: NodeID): View = nodes_states.get(id).sm.consensus.voted_view
+  def high_qc_of(id: NodeID): CertifiedBlock = nodes_states.get(id).sm.pacemaker.get_high_qc()
+  def lock_of(id: NodeID): CertifiedBlock = nodes_states.get(id).sm.consensus.qc_lock
 
   // safety_inv contains transition invariants that compare with prev_nodes_states, i.e. only with
   // the previous state, so it is checked after every step.
@@ -52,7 +52,7 @@ module scenariosTest {
   // it handles the proposal, at most committee_size votes and the resulting NewQC, one event per step,
   // and may lag one round behind each sender. Rounds after the stop condition are no-ops,
   // so the bound only has to be large enough.
-  pure val MAX_ROUNDS_PER_VIEW = 2 * committee_size + 2
+  pure val MAX_ROUNDS_PER_VIEW = 2 * committee_size + 3
 
   // Runs the correct nodes until the leader of view v + 1 has built QC(v) and proposed in v + 1.
   // Expects the leader of v + 1 to be correct; checks that every correct node voted in v
@@ -250,17 +250,17 @@ module scenariosTest {
   def stored(id: NodeID, hash: Hash): bool =
     nodes_states.get(id).kv.block_by_hash.keys().contains(hash)
 
-  pure val SYNC_FIRST = generate_block(init_block_generator(GENESIS), GENESIS.hash, GENESIS_QC, 1)
+  pure val SYNC_FIRST = generate_next_block(init_block_generator(GENESIS), GENESIS.hash, GENESIS_QC, 1)
   pure val SYNC_BLOCK_1 = SYNC_FIRST.block
   pure val SYNC_QC_1: CertifiedBlock = {
     certificate: { signature: QuorumCert(CORRECT) }, block: SYNC_BLOCK_1.hash, view: 1
   }
-  pure val SYNC_SECOND = generate_block(SYNC_FIRST.generator, SYNC_BLOCK_1.hash, SYNC_QC_1, 2)
+  pure val SYNC_SECOND = generate_next_block(SYNC_FIRST.generator, SYNC_BLOCK_1.hash, SYNC_QC_1, 2)
   pure val SYNC_BLOCK_2 = SYNC_SECOND.block
   pure val SYNC_QC_2: CertifiedBlock = {
     certificate: { signature: QuorumCert(CORRECT) }, block: SYNC_BLOCK_2.hash, view: 2
   }
-  pure val SYNC_THIRD = generate_block(SYNC_SECOND.generator, SYNC_BLOCK_2.hash, SYNC_QC_2, 3)
+  pure val SYNC_THIRD = generate_next_block(SYNC_SECOND.generator, SYNC_BLOCK_2.hash, SYNC_QC_2, 3)
   pure val SYNC_BLOCK_3 = SYNC_THIRD.block
   pure val SYNC_GENERATOR = SYNC_THIRD.generator
   pure val SYNC_SOURCE = Map(
@@ -273,104 +273,104 @@ module scenariosTest {
   // QC(3) must wait for the full chain, including when a TC already moved us to view 8.
   run qcChainIsProcessedBeforeAdvanceTest =
     Set(0, 8).forall(view =>
-      val initial = init_node(1)
+      val initial = init_executor(1)
       val started =
-        if (view == 0) driver_no_change(initial.driver, initial.kv, SYNC_GENERATOR)
-        else apply_driver(initial.driver, initial.kv, NewTC({
+        if (view == 0) state_machine_no_change(initial.sm, initial.kv, SYNC_GENERATOR)
+        else apply_state_machine(initial.sm, initial.kv, NewTC({
           certificate: { signature: QuorumCert(CORRECT) }, view: view
         }), SYNC_GENERATOR)
       val input = NewQC(EPOCH_BOUNDARY_QC)
-      val waiting = apply_driver(started.driver, started.kv, input, started.generator)
+      val waiting = apply_state_machine(started.sm, started.kv, input, started.generator)
       val fetched = process_blocksync({ requested: Set(SYNC_BLOCK_3.hash) }, waiting.kv, SYNC_SOURCE)
-      val processed = fetched.inputs.foldl(waiting, (acc, event) => apply_driver(acc.driver, acc.kv, event, acc.generator))
-      val resumed = apply_driver(processed.driver, processed.kv, input, processed.generator)
+      val processed = fetched.inputs.foldl(waiting, (acc, event) => apply_state_machine(acc.sm, acc.kv, event, acc.generator))
+      val resumed = apply_state_machine(processed.sm, processed.kv, input, processed.generator)
       all {
-        waiting.driver.pacemaker.cur_view == view,
-        waiting.driver.pacemaker.high_qc == GENESIS_QC,
-        waiting.driver.consensus.exec_height == 0,
+        waiting.sm.pacemaker.cur_view == view,
+        waiting.sm.pacemaker.high_qc == GENESIS_QC,
+        waiting.sm.consensus.exec_height == 0,
         waiting.sync == [SYNC_BLOCK_3.hash],
-        waiting.driver.keeper.by_block.get(SYNC_BLOCK_3.hash) == [input],
+        waiting.sm.keeper.by_block.get(SYNC_BLOCK_3.hash) == [input],
         fetched.inputs == [BlockSynced(SYNC_BLOCK_1), BlockSynced(SYNC_BLOCK_2), BlockSynced(SYNC_BLOCK_3)],
-        processed.driver.pacemaker.cur_view == (if (view == 0) 3 else view),
-        processed.driver.pacemaker.high_qc == SYNC_QC_2,
-        processed.driver.consensus.exec_hash == SYNC_BLOCK_1.hash,
+        processed.sm.pacemaker.cur_view == (if (view == 0) 3 else view),
+        processed.sm.pacemaker.high_qc == SYNC_QC_2,
+        processed.sm.consensus.exec_hash == SYNC_BLOCK_1.hash,
         processed.kv.committed_branch == [SYNC_BLOCK_1.hash],
         processed.replay == [input],
-        processed.driver.keeper.by_block.keys() == Set(),
-        resumed.driver.pacemaker.cur_view == (if (view == 0) 4 else view),
-        resumed.driver.pacemaker.high_qc == EPOCH_BOUNDARY_QC,
+        processed.sm.keeper.by_block.keys() == Set(),
+        resumed.sm.pacemaker.cur_view == (if (view == 0) 4 else view),
+        resumed.sm.pacemaker.high_qc == EPOCH_BOUNDARY_QC,
         resumed.kv.committed_branch == [SYNC_BLOCK_1.hash],
-        apply_driver(resumed.driver, resumed.kv, input, resumed.generator) == driver_no_change(resumed.driver, resumed.kv, resumed.generator),
+        apply_state_machine(resumed.sm, resumed.kv, input, resumed.generator) == state_machine_no_change(resumed.sm, resumed.kv, resumed.generator),
       })
 
   run statusWaitsForBlockTest =
-    val initial = init_node(0)
-    val started = apply_driver(initial.driver, initial.kv, NewTC({
+    val initial = init_executor(0)
+    val started = apply_state_machine(initial.sm, initial.kv, NewTC({
       certificate: { signature: QuorumCert(CORRECT) }, view: 4
     }), SYNC_GENERATOR)
     val input = NewStatus({ sender: 2, qc: SYNC_QC_2, view: 4 })
-    val waiting = apply_driver(started.driver, started.kv, input, started.generator)
+    val waiting = apply_state_machine(started.sm, started.kv, input, started.generator)
     val fetched = process_blocksync({ requested: Set(SYNC_BLOCK_2.hash) }, waiting.kv, SYNC_SOURCE)
-    val processed = fetched.inputs.foldl(waiting, (acc, event) => apply_driver(acc.driver, acc.kv, event, acc.generator))
-    val resumed = apply_driver(processed.driver, processed.kv, input, processed.generator)
+    val processed = fetched.inputs.foldl(waiting, (acc, event) => apply_state_machine(acc.sm, acc.kv, event, acc.generator))
+    val resumed = apply_state_machine(processed.sm, processed.kv, input, processed.generator)
     all {
-      waiting.driver.pacemaker.cur_view == 4,
-      waiting.driver.pacemaker.high_qc == GENESIS_QC,
+      waiting.sm.pacemaker.cur_view == 4,
+      waiting.sm.pacemaker.high_qc == GENESIS_QC,
       waiting.sync == [SYNC_BLOCK_2.hash],
-      waiting.driver.keeper.by_block.get(SYNC_BLOCK_2.hash) == [input],
+      waiting.sm.keeper.by_block.get(SYNC_BLOCK_2.hash) == [input],
       processed.replay == [input],
-      processed.driver.keeper.by_block.keys() == Set(),
-      resumed.driver.pacemaker.cur_view == 4,
-      resumed.driver.pacemaker.high_qc == SYNC_QC_2,
+      processed.sm.keeper.by_block.keys() == Set(),
+      resumed.sm.pacemaker.cur_view == 4,
+      resumed.sm.pacemaker.high_qc == SYNC_QC_2,
       resumed.kv.block_by_hash.get(SYNC_BLOCK_2.hash) == SYNC_BLOCK_2,
     }
 
   // The new QC can certify another branch rooted at an already processed ancestor.
   run qcOnAnotherBranchUsesStoredAncestorTest =
-    val initial = init_node(1)
-    val first = apply_driver(initial.driver, initial.kv, BlockSynced(SYNC_BLOCK_1), SYNC_GENERATOR)
-    val second = apply_driver(first.driver, first.kv, BlockSynced(SYNC_BLOCK_2), first.generator)
-    val known = apply_driver(second.driver, second.kv, NewQC(SYNC_QC_2), second.generator)
-    val generated = generate_block(known.generator, SYNC_BLOCK_1.hash, SYNC_QC_1, 2)
+    val initial = init_executor(1)
+    val first = apply_state_machine(initial.sm, initial.kv, BlockSynced(SYNC_BLOCK_1), SYNC_GENERATOR)
+    val second = apply_state_machine(first.sm, first.kv, BlockSynced(SYNC_BLOCK_2), first.generator)
+    val known = apply_state_machine(second.sm, second.kv, NewQC(SYNC_QC_2), second.generator)
+    val generated = generate_next_block(known.generator, SYNC_BLOCK_1.hash, SYNC_QC_1, 2)
     val fork = generated.block
     val qc = EPOCH_BOUNDARY_QC.with("block", fork.hash)
-    val waiting = apply_driver(known.driver, known.kv, NewQC(qc), generated.generator)
+    val waiting = apply_state_machine(known.sm, known.kv, NewQC(qc), generated.generator)
     val fetched = process_blocksync({ requested: Set(fork.hash) }, waiting.kv, SYNC_SOURCE.put(fork.hash, fork))
-    val processed = apply_driver(waiting.driver, waiting.kv, BlockSynced(fork), waiting.generator)
-    val resumed = apply_driver(processed.driver, processed.kv, NewQC(qc), processed.generator)
+    val processed = apply_state_machine(waiting.sm, waiting.kv, BlockSynced(fork), waiting.generator)
+    val resumed = apply_state_machine(processed.sm, processed.kv, NewQC(qc), processed.generator)
     all {
-      waiting.driver.pacemaker.high_qc == SYNC_QC_2,
+      waiting.sm.pacemaker.high_qc == SYNC_QC_2,
       waiting.sync == [fork.hash],
       fetched.inputs == [BlockSynced(fork)],
       processed.replay == [NewQC(qc)],
-      resumed.driver.pacemaker.high_qc == qc,
-      resumed.driver.pacemaker.cur_view == 4,
+      resumed.sm.pacemaker.high_qc == qc,
+      resumed.sm.pacemaker.cur_view == 4,
       resumed.kv.block_by_hash.keys().contains(SYNC_BLOCK_2.hash),
       resumed.kv.block_by_hash.keys().contains(fork.hash),
     }
 
   // A proposal can supply a block while the QC is waiting for blocksync.
   run proposalReleasesBufferedQcTest =
-    val initial = init_node(3)
-    val started = apply_driver(initial.driver, initial.kv, ViewTimerFired(0), SYNC_GENERATOR)
+    val initial = init_executor(3)
+    val started = apply_state_machine(initial.sm, initial.kv, ViewTimerFired(0), SYNC_GENERATOR)
     val input = NewQC(SYNC_QC_1)
-    val waiting = apply_driver(started.driver, started.kv, input, started.generator)
-    val received = apply_driver(waiting.driver, waiting.kv, NewProposal({
+    val waiting = apply_state_machine(started.sm, started.kv, input, started.generator)
+    val received = apply_state_machine(waiting.sm, waiting.kv, NewProposal({
       sender: 1, proposal: { block: SYNC_BLOCK_1, view: 1 }
     }), waiting.generator)
-    val resumed = apply_driver(received.driver, received.kv, input, received.generator)
+    val resumed = apply_state_machine(received.sm, received.kv, input, received.generator)
     all {
       waiting.sync == [SYNC_BLOCK_1.hash],
-      received.driver.consensus.voted_view == 1,
+      received.sm.consensus.voted_view == 1,
       received.kv.block_by_hash.get(SYNC_BLOCK_1.hash) == SYNC_BLOCK_1,
-      received.driver.keeper.by_block.keys() == Set(),
+      received.sm.keeper.by_block.keys() == Set(),
       received.replay == [input],
-      resumed.driver.pacemaker.cur_view == 2,
-      resumed.driver.pacemaker.high_qc == SYNC_QC_1,
+      resumed.sm.pacemaker.cur_view == 2,
+      resumed.sm.pacemaker.high_qc == SYNC_QC_1,
     }
 
   run invalidInputsDoNotRequestBlocksTest =
-    val initial = init_node(0)
+    val initial = init_executor(0)
     val invalid = SYNC_QC_1.with("certificate", { signature: InvalidCert })
     Set(
       NewQC(invalid),
@@ -381,19 +381,19 @@ module scenariosTest {
       NewProposal({ sender: 2, proposal: { block: SYNC_BLOCK_2.with("parent", 999), view: 2 } }),
       BlockSynced(SYNC_BLOCK_2),
       BlockSynced(SYNC_BLOCK_1.with("height", 2))
-    ).forall(input => apply_driver(initial.driver, initial.kv, input, SYNC_GENERATOR) == driver_no_change(initial.driver, initial.kv, SYNC_GENERATOR))
+    ).forall(input => apply_state_machine(initial.sm, initial.kv, input, SYNC_GENERATOR) == state_machine_no_change(initial.sm, initial.kv, SYNC_GENERATOR))
 
 
   run leaderProposesAfterSyncTest =
     val h1 = SYNC_BLOCK_1.hash
     init
-      .then(2.reps(_ => checked_step(1)))
+      .then(3.reps(_ => checked_step(1)))
       .expect(stored(1, h1))
       .then(inject(2, vote_packet(0, 1, h1)))
       .then(inject(2, vote_packet(1, 1, h1)))
       .then(inject(2, vote_packet(3, 1, h1)))
       .then(5.reps(_ => checked_step(2)))
-      .expect(nodes_states.get(2).driver.keeper.by_block.get(h1) == [NewQC({
+      .expect(nodes_states.get(2).sm.keeper.by_block.get(h1) == [NewQC({
         certificate: { signature: QuorumCert(Set(0, 1, 3)) }, block: h1, view: 1
       })])
       .expect(view_of(2) == 1)
@@ -401,7 +401,7 @@ module scenariosTest {
       .expect(not(stored(2, h1)))
       .expect(not(leader_finished(2)))
       .expect(has_sync_requests(2))
-      .expect(nodes_states.get(2).driver.keeper.by_block.keys() == Set(h1))
+      .expect(nodes_states.get(2).sm.keeper.by_block.keys() == Set(h1))
       .then(synchronize_node(2))
       .then(checked_step(2))
       .expect(stored(2, h1))
@@ -409,7 +409,60 @@ module scenariosTest {
       .then(checked_step(2))
       .expect(view_of(2) == 2)
       .expect(high_qc_of(2).view == 1)
+      .expect(not(leader_finished(2)))
+      .expect(nodes_states.get(2).sm.pending_proposal_view == Some(2))
+      .then(checked_step(2))
       .expect(leader_finished(2))
-      .expect(nodes_states.get(2).driver.keeper.by_block.keys() == Set())
+      .expect(nodes_states.get(2).sm.keeper.by_block.keys() == Set())
       .expect(net.inbox.get(3).select(p => p.msg == ProposalMsg(proposal(2, 2, high_qc_of(2)))).length() == 1)
+  run proposalWaitsForCommandTest =
+    val initial = init_executor(1)
+    val generator = init_block_generator(GENESIS)
+    val requested = apply_state_machine(initial.sm, initial.kv, ViewTimerFired(0), generator)
+    val repeated = apply_state_machine(requested.sm, requested.kv, LockTimerFired(1), generator)
+    val command = generate_command(generator)
+    val proposed = apply_state_machine(repeated.sm, repeated.kv, NewCmd({ view: 1, cmd: command.cmd }), command.generator)
+    val duplicate = apply_state_machine(proposed.sm, proposed.kv, NewCmd({ view: 1, cmd: command.cmd }), proposed.generator)
+    all {
+      requested.request_cmd == Some(1),
+      requested.net == [],
+      requested.sm.pending_proposal_view == Some(1),
+      repeated.request_cmd == None,
+      proposed.sm.pending_proposal_view == None,
+      proposed.sm.consensus.proposed_view == 1,
+      proposed.net.length() == 1,
+      proposed.generator.blocks.get(1).cmd == command.cmd,
+      duplicate == state_machine_no_change(proposed.sm, proposed.kv, proposed.generator),
+    }
+
+  run staleCommandDoesNotProposeTest =
+    val initial = init_executor(1)
+    val generator = init_block_generator(GENESIS)
+    val requested = apply_state_machine(initial.sm, initial.kv, ViewTimerFired(0), generator)
+    val stale = apply_state_machine(requested.sm, requested.kv, NewCmd({ view: 0, cmd: 99 }), generator)
+    val advanced = apply_state_machine(stale.sm, stale.kv, ViewTimerFired(1), generator)
+    val late = apply_state_machine(advanced.sm, advanced.kv, NewCmd({ view: 1, cmd: 1 }), generator)
+    all {
+      stale == state_machine_no_change(requested.sm, requested.kv, generator),
+      advanced.sm.pending_proposal_view == None,
+      late.net == [],
+      late.sm.consensus.proposed_view == 0,
+      late.generator == generator,
+    }
+
+  run commandAllocationPrecedesBlockGenerationTest =
+    val initial = init_executor(1)
+    val generator = init_block_generator(GENESIS)
+    val network = { inbox: Set(0, 1, 2, 3).mapBy(_ => []) }
+    val requested = apply_state(initial, network, generator)
+    val proposed = apply_state(requested.state, requested.net, requested.generator)
+    all {
+      requested.generator.next_cmd == generator.next_cmd + 1,
+      requested.generator.next_hash == generator.next_hash,
+      requested.state.queue == [NewCmd({ view: 1, cmd: generator.next_cmd })],
+      proposed.generator.next_cmd == requested.generator.next_cmd,
+      proposed.generator.next_hash == generator.next_hash + 1,
+      proposed.generator.blocks.get(generator.next_hash).cmd == generator.next_cmd,
+    }
+
 }

@@ -1,11 +1,11 @@
 module main {
   import types.* from "./types"
   import storage.* from "./storage"
-  import driver.* from "./driver"
+  import sm.* from "./sm"
   import effects.* from "./effects"
   import network.* from "./network"
   import pacemaker.* from "./pacemaker"
-  import state_machine.* from "./sm"
+  import executor.* from "./executor"
   import invariants.* from "./invariants"
   import blocksync.* from "./blocksync"
 
@@ -33,7 +33,7 @@ module main {
 
   pure val GENESIS: Block = { hash: 0, cmd: 0, parent: -1, height: 0, justify: GENESIS_QC }
 
-  var nodes_states: NodeID -> NodeState
+  var nodes_states: NodeID -> Executor
 
   // Fields of each node before the last model step, used by monotonicity checks.
   var prev_nodes_states: NodeID -> StateSnapshot
@@ -46,16 +46,16 @@ module main {
 
   val max_view: View =
     nodes_states.keys().fold(0, (highest, id) =>
-      val view = nodes_states.get(id).driver.pacemaker.cur_view
+      val view = nodes_states.get(id).sm.pacemaker.cur_view
       if (view > highest) view else highest
     )
 
   val VIEWS: Set[View] = 0.to(max_view + VIEW_WINDOW)
 
-  pure def init_node(id: NodeID): NodeState =
+  pure def init_executor(id: NodeID): Executor =
     {
       node_id: id,
-      driver: init_driver(id, GENESIS, GENESIS_QC),
+      sm: init_state_machine(id, GENESIS, GENESIS_QC),
       kv: insert_block(init_storage, GENESIS),
       queue: [ViewTimerFired(0)],
       view_timers: Set(),
@@ -63,8 +63,8 @@ module main {
     }
 
   action init = all {
-    nodes_states' = RUNNING.mapBy(id => init_node(id)),
-    prev_nodes_states' = RUNNING.mapBy(id => prev_state_of(init_node(id))),
+    nodes_states' = RUNNING.mapBy(id => init_executor(id)),
+    prev_nodes_states' = RUNNING.mapBy(id => prev_state_of(init_executor(id))),
     net' = { inbox: RUNNING.mapBy(_ => []) },
     qc_views' = record_qc(Map(), GENESIS_QC),
     all_qcs' = Set(GENESIS_QC),
@@ -179,7 +179,7 @@ module main {
     val updated_generator = match packet.msg {
       | ProposalMsg(proposal) =>
         if (proposal.block.hash == block_generator.next_hash)
-          generate_block(block_generator, proposal.block.parent, proposal.block.justify, proposal.block.height).generator
+          generate_next_block(block_generator, proposal.block.parent, proposal.block.justify, proposal.block.height).generator
         else
           block_generator
       | _ => block_generator
@@ -230,8 +230,8 @@ module main {
     if (FAULTY.contains(l))
       true
     else
-      val driver = nodes_states.get(l).driver
-      driver.pacemaker.cur_view > v or driver.consensus.proposed_view >= v
+      val sm = nodes_states.get(l).sm
+      sm.pacemaker.cur_view > v or sm.consensus.proposed_view >= v
 
 
   def view_timer_ready_stabilized(id: NodeID): bool =
@@ -280,7 +280,7 @@ module main {
     }
   }
 
-  action enqueue_input(id: NodeID, node: NodeState, input: DriverInput): bool = all {
+  action enqueue_input(id: NodeID, node: Executor, input: StateMachineInput): bool = all {
     nodes_states' = nodes_states.put(id, push_to_queue(node, input)),
     prev_nodes_states' = prev_states_of(nodes_states),
     net' = net,

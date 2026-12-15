@@ -5,7 +5,7 @@ module consensus {
   type ConsensusInput =
   | ReceivedProposal(Proposal)
   | Update(Block)
-  | MakeProposal(View)
+  | MakeProposal({ view: View, cmd: int })
 
   type ConsensusOutput =
   | NoOutput
@@ -51,7 +51,7 @@ module consensus {
   match input {
     | ReceivedProposal(proposal) => on_receive_proposal(c, kv, cur_view, proposal, generator)
     | Update(block) => update(c, block, kv, generator)
-    | MakeProposal(view) => on_propose(c, kv, high_qc, cur_view, view, generator)
+    | MakeProposal(request) => on_propose(c, kv, high_qc, cur_view, request.view, request.cmd, generator)
   }
 
   pure def no_change(c: Consensus, generator: BlockGenerator): ConsensusResult =
@@ -125,13 +125,14 @@ module consensus {
       high_qc: CertifiedBlock,
       cur_view: View,
       view: View,
+      cmd: int,
       generator: BlockGenerator): ConsensusResult =
   if (view != cur_view or view <= c.proposed_view)
   no_change(c, generator)
   else
-  // The driver adopts high_qc only after its block and ancestors are processed.
+  // The state machine adopts high_qc only after its block and ancestors are processed.
   val parent = kv.block_by_hash.get(high_qc.block)
-  val new_block = generate_block(generator, parent.hash, high_qc, parent.height + 1)
+  val new_block = generate_block(generator, cmd, parent.hash, high_qc, parent.height + 1)
   {
     consensus: c.with("proposed_view", view),
     out: Propose({ block: new_block.block, view: view }),

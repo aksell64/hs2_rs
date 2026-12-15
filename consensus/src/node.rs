@@ -1,10 +1,10 @@
 use crate::blocksync::service::BlockSyncService;
 use crate::network::network::{Network, NetworkEvent, Packet, SendError};
-use crate::protocol::driver::DriverInput;
-use crate::protocol::driver::DriverInput::BlockSynced;
+use crate::protocol::sm::StateMachineInput;
+use crate::protocol::sm::StateMachineInput::BlockSynced;
 use crate::protocol::leaders::LeaderPolicy;
 use crate::protocol::timeouts::TimeoutPolicy;
-use crate::sm::{Effects, NodeError, NodeState};
+use crate::executor::{Effects, Executor, ExecutorError};
 use crate::storage::Storage;
 use crate::timer::service::{TimerCommand, TimerEvent, TimerService};
 use crate::types::block::Command;
@@ -47,7 +47,7 @@ pub struct Node<
     network: N,
     blocksync: B,
     timers: T,
-    state: NodeState<S, C, DB, M, TP, CS, LP>,
+    executor: Executor<S, C, DB, M, TP, CS, LP>,
     out: O,
     cmd_ch: mpsc::UnboundedReceiver<C>,
 }
@@ -79,9 +79,9 @@ impl<
         out: O,
         genesis: GenesisConfig<S, C>,
         node_id: NodeID,
-    ) -> Result<(Self, Client<C>), NodeError> {
+    ) -> Result<(Self, Client<C>), ExecutorError> {
         let notary = Notary::new(Arc::new(scheme));
-        let (state, effects) = NodeState::new(
+        let (executor, effects) = Executor::new(
             notary, db, mempool, node_id, source, timeouts, leaders, genesis,
         )?;
         let (cmd_tx, cmd_rc) = mpsc::unbounded_channel();
@@ -90,7 +90,7 @@ impl<
             network,
             blocksync,
             timers,
-            state,
+            executor,
             out,
             cmd_ch: cmd_rc,
         };
@@ -100,36 +100,36 @@ impl<
         Ok((node, Client { tx: cmd_tx }))
     }
 
-    pub async fn run(mut self) -> Result<(), NodeError> {
+    pub async fn run(mut self) -> Result<(), ExecutorError> {
         loop {
-            let effects = self.state.apply()?;
+            let effects = self.executor.apply()?;
             self.execute_effects(effects);
 
             tokio::select! {
                 Some(cmd) = self.cmd_ch.recv() => {
-                   self.state.add_command(cmd);
+                   self.executor.add_command(cmd);
                 }
 
                 branch = self.blocksync.next_branch() => {
                     for block in branch {
-                        self.state.add_input_to_queue(BlockSynced(block))
+                        self.executor.add_input_to_queue(BlockSynced(block))
                     }
                 },
 
                 Some(event) = self.network.next() => match event {
                     NetworkEvent::Packet(Packet { from, bytes, .. }) => {
                         if let Ok(msg) = Message::<S, C>::decode_all(&mut &bytes[..]) {
-                            self.state.add_input_to_queue(msg.into_input(from));
+                            self.executor.add_input_to_queue(msg.into_input(from));
                         }
                     }
                 },
 
                 event = self.timers.next_event() => match event {
                     TimerEvent::LockTimeout(view) => {
-                        self.state.add_input_to_queue(DriverInput::LockTimerFired(view));
+                        self.executor.add_input_to_queue(StateMachineInput::LockTimerFired(view));
                     },
                     TimerEvent::ViewTimeout(view) => {
-                        self.state.add_input_to_queue(DriverInput::ViewTimerFired(view));
+                        self.executor.add_input_to_queue(StateMachineInput::ViewTimerFired(view));
                     }
                 }
             }

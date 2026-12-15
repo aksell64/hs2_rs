@@ -1,4 +1,4 @@
-use crate::protocol::driver::DriverInput;
+use crate::protocol::sm::StateMachineInput;
 use crate::storage::kv::{KV, KVBatch};
 use crate::storage::{KVError, LastEffects, ReadStorage, Storage, WriteStorage};
 use crate::types::View;
@@ -33,6 +33,7 @@ const NEXT_INPUT_ID: u8 = 21;
 const INPUT_BY_VIEW: u8 = 22;
 const INPUT_BY_BLOCK: u8 = 23;
 const LAST_EFFECTS: u8 = 24;
+const PENDING_PROPOSAL_VIEW: u8 = 25;
 
 fn key(tag: u8, suffix: &[u8]) -> Vec<u8> {
     let mut key = Vec::with_capacity(1 + suffix.len());
@@ -214,6 +215,10 @@ where
         self.get_or_missing(key(PROPOSED_VIEW, &[]))
     }
 
+    fn get_pending_proposal_view(&self) -> Result<Option<View>, KVError> {
+        self.get(key(PENDING_PROPOSAL_VIEW, &[]))
+    }
+
     fn get_scheduled_epoch(&self) -> Result<Option<View>, KVError> {
         self.get(key(SCHEDULED_EPOCH, &[]))
     }
@@ -252,7 +257,7 @@ where
     fn get_inputs_up_to_view(
         &self,
         view: View,
-    ) -> Result<Vec<(View, u64, DriverInput<S, C>)>, KVError> {
+    ) -> Result<Vec<(View, u64, StateMachineInput<S, C>)>, KVError> {
         let from = key(INPUT_BY_VIEW, &[]);
         let (_, to) = view_range(INPUT_BY_VIEW, view);
         let mut inputs = Vec::new();
@@ -262,7 +267,7 @@ where
                 .map_err(|_| KVError::Corruption {
                     key: item.key.clone(),
                 })?;
-            let input = DriverInput::decode_all(&mut &item.value[..])
+            let input = StateMachineInput::decode_all(&mut &item.value[..])
                 .map_err(|_| KVError::Corruption { key: item.key })?;
             inputs.push((View::from_be_bytes(view), u64::from_be_bytes(id), input));
         }
@@ -273,7 +278,7 @@ where
     fn get_inputs_for_block(
         &self,
         hash: S::Digest,
-    ) -> Result<Vec<(u64, DriverInput<S, C>)>, KVError> {
+    ) -> Result<Vec<(u64, StateMachineInput<S, C>)>, KVError> {
         let (from, to) = block_input_range(hash.as_ref());
         let mut inputs = Vec::new();
         for item in self.kv.range(&from, &to)? {
@@ -284,7 +289,7 @@ where
                         key: item.key.clone(),
                     }
                 })?;
-            let input = DriverInput::decode_all(&mut &item.value[..])
+            let input = StateMachineInput::decode_all(&mut &item.value[..])
                 .map_err(|_| KVError::Corruption { key: item.key })?;
             inputs.push((u64::from_be_bytes(id), input));
         }
@@ -403,6 +408,16 @@ where
         self.put(key(PROPOSED_VIEW, &[]), view)
     }
 
+    fn update_pending_proposal_view(&mut self, view: Option<View>) -> Result<(), KVError> {
+        match view {
+            Some(view) => self.put(key(PENDING_PROPOSAL_VIEW, &[]), view),
+            None => {
+                self.0.remove(key(PENDING_PROPOSAL_VIEW, &[]));
+                Ok(())
+            }
+        }
+    }
+
     fn update_scheduled_epoch(&mut self, epoch: View) -> Result<(), KVError> {
         self.put(key(SCHEDULED_EPOCH, &[]), epoch)
     }
@@ -437,7 +452,7 @@ where
         &mut self,
         view: View,
         id: u64,
-        input: &DriverInput<S, C>,
+        input: &StateMachineInput<S, C>,
     ) -> Result<(), KVError> {
         self.put(input_key(INPUT_BY_VIEW, &view.to_be_bytes(), id), input)
     }
@@ -446,7 +461,7 @@ where
         &mut self,
         hash: S::Digest,
         id: u64,
-        input: &DriverInput<S, C>,
+        input: &StateMachineInput<S, C>,
     ) -> Result<(), KVError> {
         self.put(
             input_key(INPUT_BY_BLOCK, &hash.as_ref().encode(), id),

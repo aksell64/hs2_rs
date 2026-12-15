@@ -59,10 +59,17 @@ module types {
     blocks: Map(genesis.hash -> genesis),
   }
 
-  pure def generate_block(generator: BlockGenerator, parent: Hash, qc: CertifiedBlock, height: Height): { block: Block, generator: BlockGenerator } =
+  pure def generate_command(generator: BlockGenerator): { cmd: int, generator: BlockGenerator } =
+    { cmd: generator.next_cmd, generator: generator.with("next_cmd", generator.next_cmd + 1) }
+
+  pure def generate_next_block(generator: BlockGenerator, parent: Hash, qc: CertifiedBlock, height: Height): { block: Block, generator: BlockGenerator } =
+    val command = generate_command(generator)
+    generate_block(command.generator, command.cmd, parent, qc, height)
+
+  pure def generate_block(generator: BlockGenerator, cmd: int, parent: Hash, qc: CertifiedBlock, height: Height): { block: Block, generator: BlockGenerator } =
     val block = {
       hash: generator.next_hash,
-      cmd: generator.next_cmd,
+      cmd: cmd,
       parent: parent,
       height: height,
       justify: qc,
@@ -71,7 +78,7 @@ module types {
       block: block,
       generator: {
         next_hash: generator.next_hash + 1,
-        next_cmd: generator.next_cmd + 1,
+        next_cmd: generator.next_cmd,
         blocks: generator.blocks.put(block.hash, block),
       },
     }

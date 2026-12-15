@@ -1,3 +1,4 @@
+use crate::types::ReplicaID;
 use hotstuff_consensus::mocks::scheme::TestDigest;
 use hotstuff_consensus::protocol::leaders::{LeaderPolicy, RoundRobin};
 use hotstuff_consensus::types::View;
@@ -32,10 +33,11 @@ pub struct ViewerTrace<D: Digest = TestDigest> {
     title: String,
     setup: String,
     n: u32,
-    byzantine: BTreeSet<u32>,
+    byzantine: BTreeSet<NodeID>,
+    replica_ids: BTreeMap<ReplicaID, u32>,
     byzantine_behaviors: BTreeMap<u32, Vec<&'static str>>,
     mutated_behaviors: BTreeMap<u32, Vec<&'static str>>,
-    crashed: BTreeSet<u32>,
+    crashed: BTreeSet<ReplicaID>,
     block_ids: HashMap<D, u64>,
     digests: Vec<D>,
     blocks: BTreeMap<u64, BlockRecord>,
@@ -78,6 +80,7 @@ struct Meta<'a> {
     steps: usize,
     running: Vec<u32>,
     hosts: Vec<u32>,
+    host_labels: BTreeMap<u32, String>,
     faulty: BTreeSet<u32>,
     faulty_label: &'static str,
     committee_size: u32,
@@ -122,7 +125,6 @@ struct MessageRecord {
     channel: &'static str,
     send: usize,
     recv: Option<usize>,
-    dropped: bool,
 }
 
 #[derive(Serialize)]
@@ -155,15 +157,16 @@ struct NodeRecord {
 }
 
 impl<D: Digest> ViewerTrace<D> {
-    pub fn new(title: &str, setup: &str, n: u32, crashed: &BTreeSet<NodeID>) -> Self {
+    pub fn new(title: &str, setup: &str, n: u32, crashed: &BTreeSet<ReplicaID>) -> Self {
         Self {
             title: title.to_owned(),
             setup: setup.to_owned(),
             n,
             byzantine: BTreeSet::new(),
+            replica_ids: (0..n).map(|id| (ReplicaID::from(NodeID(id)), id)).collect(),
             byzantine_behaviors: BTreeMap::new(),
             mutated_behaviors: BTreeMap::new(),
-            crashed: crashed.iter().copied().map(u32::from).collect(),
+            crashed: crashed.clone(),
             block_ids: HashMap::new(),
             digests: Vec::new(),
             blocks: BTreeMap::new(),
@@ -176,15 +179,32 @@ impl<D: Digest> ViewerTrace<D> {
         }
     }
 
+    pub fn register_replicas(&mut self, replicas: impl IntoIterator<Item = ReplicaID>) {
+        for id in replicas {
+            self.host_id(id);
+        }
+    }
+
+    fn host_id(&mut self, id: ReplicaID) -> u32 {
+        let next = u32::try_from(self.replica_ids.len()).expect("too many replicas in trace");
+        *self.replica_ids.entry(id).or_insert(next)
+    }
+
     pub fn set_behaviors(
         &mut self,
         byzantine: &BTreeSet<NodeID>,
-        behaviors: BTreeMap<u32, Vec<&'static str>>,
-        mutations: BTreeMap<u32, Vec<&'static str>>,
+        behaviors: BTreeMap<ReplicaID, Vec<&'static str>>,
+        mutations: BTreeMap<ReplicaID, Vec<&'static str>>,
     ) {
-        self.byzantine = byzantine.iter().copied().map(u32::from).collect();
-        self.byzantine_behaviors = behaviors;
-        self.mutated_behaviors = mutations;
+        self.byzantine = byzantine.clone();
+        self.byzantine_behaviors = behaviors
+            .into_iter()
+            .map(|(id, names)| (self.host_id(id), names))
+            .collect();
+        self.mutated_behaviors = mutations
+            .into_iter()
+            .map(|(id, names)| (self.host_id(id), names))
+            .collect();
         // Registration happens after the simulator records its initial state.
         if self.steps.len() == 1 {
             self.steps[0].byzantine_behaviors = self.byzantine_behaviors.clone();
@@ -199,13 +219,14 @@ impl<D: Digest> ViewerTrace<D> {
     pub fn begin<CL: Debug>(
         &mut self,
         now: CL,
-        actor: Option<NodeID>,
+        actor: Option<ReplicaID>,
         action: &'static str,
         label: String,
     ) {
+        let actor = actor.map(|id| self.host_id(id));
         self.steps.push(Step {
             action,
-            actor: actor.map(u32::from),
+            actor,
             label,
             time: format!("{now:?}"),
             tags: BTreeSet::new(),
@@ -262,7 +283,7 @@ impl<D: Digest> ViewerTrace<D> {
         &mut self,
         block: &Block<S, C>,
         view: Option<View>,
-        proposer: Option<NodeID>,
+        proposer: Option<ReplicaID>,
     ) {
         let hash = self.block_id(block.hash);
         if self.blocks.contains_key(&hash) {
@@ -277,7 +298,7 @@ impl<D: Digest> ViewerTrace<D> {
             justify,
             minted: self.current_step(),
             view,
-            proposer: proposer.map(u32::from),
+            proposer: proposer.map(|id| self.host_id(id)),
         };
         self.blocks.insert(hash, record);
     }
@@ -285,28 +306,23 @@ impl<D: Digest> ViewerTrace<D> {
     pub fn sent<S: Scheme<Digest = D>, C: Command>(
         &mut self,
         id: u64,
-        from: NodeID,
-        to: NodeID,
+        from: ReplicaID,
+        to: ReplicaID,
         msg: &ProtocolMessage<S, C>,
-        dropped: bool,
     ) {
         if let ProtocolMessage::ProposalMsg(proposal) = msg {
             self.block(&proposal.block, Some(proposal.view), Some(from));
         }
-        if dropped {
-            self.tag("drop");
-        }
         let record = MessageRecord {
             id,
-            from: from.into(),
-            to: to.into(),
+            from: self.host_id(from),
+            to: self.host_id(to),
             kind: kind(msg),
             text: self.text(msg),
             block: self.message_block(msg),
             channel: "net",
             send: self.current_step(),
             recv: None,
-            dropped,
         };
         self.messages.push(record);
     }
@@ -316,10 +332,10 @@ impl<D: Digest> ViewerTrace<D> {
         self.messages[id as usize].recv = Some(step);
     }
 
-    pub fn finish(&mut self, nodes: BTreeMap<NodeID, NodeSnapshot<D>>) {
+    pub fn finish(&mut self, nodes: BTreeMap<ReplicaID, NodeSnapshot<D>>) {
         let nodes: BTreeMap<u32, NodeRecord> = nodes
             .into_iter()
-            .map(|(id, node)| (id.into(), self.node_record(node)))
+            .map(|(id, node)| (self.host_id(id), self.node_record(node)))
             .collect();
         let changed = |get: fn(&NodeRecord) -> u64| match self.steps.as_slice() {
             [.., prev, _] => nodes
@@ -345,7 +361,12 @@ impl<D: Digest> ViewerTrace<D> {
             source.push_str(" · ");
             source.push_str(note);
         }
-        let faulty: BTreeSet<u32> = self.byzantine.union(&self.crashed).copied().collect();
+        let faulty: BTreeSet<u32> = self
+            .replica_ids
+            .iter()
+            .filter(|(id, _)| self.byzantine.contains(&id.node_id) || self.crashed.contains(id))
+            .map(|(_, host)| *host)
+            .collect();
         let faulty_label = match (self.byzantine.is_empty(), self.crashed.is_empty()) {
             (false, true) => "byzantine",
             (true, false) => "crashed",
@@ -356,10 +377,29 @@ impl<D: Digest> ViewerTrace<D> {
                 model: &self.title,
                 source,
                 steps: self.current_step(),
-                running: (0..self.n)
-                    .filter(|id| !self.crashed.contains(id))
+                running: self
+                    .replica_ids
+                    .iter()
+                    .filter(|(id, _)| !self.crashed.contains(id))
+                    .map(|(_, host)| *host)
                     .collect(),
-                hosts: (0..self.n).collect(),
+                hosts: self.replica_ids.values().copied().collect(),
+                host_labels: self
+                    .replica_ids
+                    .iter()
+                    .map(|(id, host)| {
+                        let has_twins = self
+                            .replica_ids
+                            .keys()
+                            .any(|other| other.node_id == id.node_id && other.instance != 0);
+                        let label = if has_twins {
+                            format!("n{}.{}", u32::from(id.node_id), id.instance)
+                        } else {
+                            format!("n{}", u32::from(id.node_id))
+                        };
+                        (*host, label)
+                    })
+                    .collect(),
                 faulty,
                 faulty_label,
                 committee_size: self.n,

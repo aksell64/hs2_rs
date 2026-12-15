@@ -8,7 +8,7 @@ import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from analyze import committed_hashes, describe, entries, fmt, nodes_of, num, received_index, signers, var  # noqa: E402
+from analyze import committed_hashes, describe, entries, fmt, nodes_of, num, received_index, signers, state_machine_of, var  # noqa: E402
 
 VIEWER = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'viewer.html')
 MODELS = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'models.qnt')
@@ -43,8 +43,8 @@ def block(v):
 
 
 def node_state(n, sync):
-    d, kv = n['driver'], n['kv']
-    pm, c = d['pacemaker'], d['consensus']
+    sm, kv = state_machine_of(n), n['kv']
+    pm, c = sm['pacemaker'], sm['consensus']
     lock_timer = option(n['lock_timer'])
     state = {
         'view': num(pm['cur_view']),
@@ -60,10 +60,10 @@ def node_state(n, sync):
         'sent_wish': num_set(pm['sent_wish']),
         'statuses': num_set(pm['statuses']),
         'relayed_tc': num_set(pm['relayed_tc']),
-        'keeper_by_view': {str(num(k)): [fmt(x) for x in v] for k, v in entries(d['keeper']['by_view']) if v},
-        'keeper_by_block': {str(num(k)): [fmt(x) for x in v] for k, v in entries(d['keeper']['by_block']) if v},
-        'votes': fmt(d['collector']['generic_collectors']),
-        'wishes': fmt(d['collector']['timeout_collectors']),
+        'keeper_by_view': {str(num(k)): [fmt(x) for x in v] for k, v in entries(sm['keeper']['by_view']) if v},
+        'keeper_by_block': {str(num(k)): [fmt(x) for x in v] for k, v in entries(sm['keeper']['by_block']) if v},
+        'votes': fmt(sm['collector']['generic_collectors']),
+        'wishes': fmt(sm['collector']['timeout_collectors']),
         'queue': [fmt(x) for x in n['queue']],
         'view_timers': num_set(n['view_timers']),
         'lock_timer': num(lock_timer) if lock_timer is not None else None,

@@ -1,4 +1,4 @@
-use crate::protocol::driver::DriverInput;
+use crate::protocol::sm::StateMachineInput;
 use crate::storage::{KVError, LastEffects, ReadStorage, Storage, WriteStorage};
 use crate::types::View;
 use crate::types::block::{Block, Command};
@@ -24,6 +24,7 @@ pub struct StagedStorage<'a, S: Scheme, C: Command, DB: Storage<S, C>> {
     cur_view: Option<View>,
     cur_leader: Option<NodeID>,
     proposed_view: Option<View>,
+    pending_proposal_view: Option<Option<View>>,
     scheduled_epoch: Option<View>,
     lock_expired: Option<View>,
     statuses: HashMap<View, BTreeSet<NodeID>>,
@@ -31,8 +32,8 @@ pub struct StagedStorage<'a, S: Scheme, C: Command, DB: Storage<S, C>> {
     wishes: HashSet<View>,
     relayed_tc: HashSet<View>,
     next_input_id: Option<u64>,
-    inputs_by_view: BTreeMap<(View, u64), DriverInput<S, C>>,
-    inputs_by_block: HashMap<S::Digest, BTreeMap<u64, DriverInput<S, C>>>,
+    inputs_by_view: BTreeMap<(View, u64), StateMachineInput<S, C>>,
+    inputs_by_block: HashMap<S::Digest, BTreeMap<u64, StateMachineInput<S, C>>>,
     cleared_input_views: Option<View>,
     cleared_input_blocks: HashSet<S::Digest>,
 }
@@ -56,6 +57,7 @@ impl<'a, S: Scheme, C: Command, DB: Storage<S, C>> StagedStorage<'a, S, C, DB> {
             cur_view: None,
             cur_leader: None,
             proposed_view: None,
+            pending_proposal_view: None,
             scheduled_epoch: None,
             lock_expired: None,
             statuses: HashMap::new(),
@@ -229,6 +231,13 @@ impl<S: Scheme, C: Command, DB: Storage<S, C>> ReadStorage<S, C> for StagedStora
         }
     }
 
+    fn get_pending_proposal_view(&self) -> Result<Option<View>, KVError> {
+        match self.pending_proposal_view {
+            Some(view) => Ok(view),
+            None => self.storage.get_pending_proposal_view(),
+        }
+    }
+
     fn get_scheduled_epoch(&self) -> Result<Option<View>, KVError> {
         match self.scheduled_epoch {
             Some(epoch) => Ok(Some(epoch)),
@@ -278,7 +287,7 @@ impl<S: Scheme, C: Command, DB: Storage<S, C>> ReadStorage<S, C> for StagedStora
     fn get_inputs_up_to_view(
         &self,
         view: View,
-    ) -> Result<Vec<(View, u64, DriverInput<S, C>)>, KVError> {
+    ) -> Result<Vec<(View, u64, StateMachineInput<S, C>)>, KVError> {
         let mut inputs = if self
             .cleared_input_views
             .is_some_and(|cleared| view <= cleared)
@@ -309,7 +318,7 @@ impl<S: Scheme, C: Command, DB: Storage<S, C>> ReadStorage<S, C> for StagedStora
     fn get_inputs_for_block(
         &self,
         hash: S::Digest,
-    ) -> Result<Vec<(u64, DriverInput<S, C>)>, KVError> {
+    ) -> Result<Vec<(u64, StateMachineInput<S, C>)>, KVError> {
         let mut inputs: BTreeMap<_, _> = if self.cleared_input_blocks.contains(&hash) {
             BTreeMap::new()
         } else {
@@ -412,6 +421,12 @@ impl<S: Scheme, C: Command, DB: Storage<S, C>> WriteStorage<S, C> for StagedStor
         self.batch.update_proposed_view(view)
     }
 
+    fn update_pending_proposal_view(&mut self, view: Option<View>) -> Result<(), KVError> {
+        self.batch.update_pending_proposal_view(view)?;
+        self.pending_proposal_view = Some(view);
+        Ok(())
+    }
+
     fn update_scheduled_epoch(&mut self, epoch: View) -> Result<(), KVError> {
         self.batch.update_scheduled_epoch(epoch)?;
         self.scheduled_epoch = Some(epoch);
@@ -459,7 +474,7 @@ impl<S: Scheme, C: Command, DB: Storage<S, C>> WriteStorage<S, C> for StagedStor
         &mut self,
         view: View,
         id: u64,
-        input: &DriverInput<S, C>,
+        input: &StateMachineInput<S, C>,
     ) -> Result<(), KVError> {
         self.batch.insert_input_for_view(view, id, input)?;
         self.inputs_by_view.insert((view, id), input.clone());
@@ -470,7 +485,7 @@ impl<S: Scheme, C: Command, DB: Storage<S, C>> WriteStorage<S, C> for StagedStor
         &mut self,
         hash: S::Digest,
         id: u64,
-        input: &DriverInput<S, C>,
+        input: &StateMachineInput<S, C>,
     ) -> Result<(), KVError> {
         self.batch.insert_input_for_block(hash, id, input)?;
         self.inputs_by_block

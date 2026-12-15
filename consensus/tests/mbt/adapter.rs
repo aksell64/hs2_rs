@@ -1,15 +1,17 @@
-use crate::adversary::fixed;
+use crate::adversary::Adversary;
+use crate::delivery::fixed;
 use crate::dsl::{Setup, VirtualClock};
 use crate::projection::{SpecPacket, project_spec_packet};
-use crate::simulator::{GlobalState, Simulator, no_effects};
+use crate::simulator::Simulator;
+use crate::types::{GlobalState, ReplicaID, no_effects};
 use anyhow::{Context, anyhow, bail, ensure};
 use codec::DecodeAll;
 use hotstuff_consensus::mocks::genesis::genesis_config;
 use hotstuff_consensus::mocks::kv::MemoryKV;
 use hotstuff_consensus::mocks::mempool::IncrementalMempool;
 use hotstuff_consensus::mocks::scheme::{IncrementalScheme, TestCommand, TestDigest, digest};
-use hotstuff_consensus::protocol::driver::DriverInput;
-use hotstuff_consensus::sm::NodeState;
+use hotstuff_consensus::protocol::sm::StateMachineInput;
+use hotstuff_consensus::executor::Executor;
 use hotstuff_consensus::storage::ReadStorage;
 use hotstuff_consensus::storage::kv_storage::KVStorage;
 use hotstuff_consensus::timer::service::TimerEvent;
@@ -113,11 +115,11 @@ impl Adapter {
             .timeouts(1, 1)
             .crashed(self.faulty.iter().map(|id| (*id).into()))
             .build_with(|id, clock, timeouts, leaders| {
-                let (node, _) = NodeState::new(
-                    self.notary(id),
+                let (node, _) = Executor::new(
+                    self.notary(id.node_id),
                     KVStorage::new(MemoryKV::new()),
                     self.mempool.for_node(),
-                    id,
+                    id.node_id,
                     clock,
                     timeouts,
                     leaders,
@@ -134,7 +136,7 @@ impl Adapter {
         for id in &honest {
             let start_evt = sim
                 .timeline_mut()
-                .take_start(*id)
+                .take_start((*id).into())
                 .with_context(|| format!("missing start for {id:?}"))?;
             sim.process_event(start_evt)?;
         }
@@ -151,11 +153,11 @@ impl Adapter {
         let maybe_deliver = self
             .sim_mut()
             .timeline_mut()
-            .take_packet_to_by_index(node_id, packet_index);
+            .take_packet_to_by_index(ReplicaID::from(node_id), packet_index);
 
         let node = self
             .sim_mut()
-            .replica_mut(node_id)
+            .replica_mut(ReplicaID::from(node_id))
             .with_context(|| format!("failed to find node {node_id:?}"))?;
 
         if let Some(deliver) = maybe_deliver {
@@ -164,7 +166,7 @@ impl Adapter {
                     .map_err(|err| {
                         anyhow!("failed to decode message from {:?}: {err}", deliver.from)
                     })?;
-            node.add_input_to_queue(message.into_input(deliver.from));
+            node.add_input_to_queue(message.into_input(deliver.from.node_id));
         }
 
         let mut effects = node.apply_next()?.unwrap_or_else(no_effects);
@@ -196,15 +198,17 @@ impl Adapter {
         }
 
         let now = self.state().now();
+        let mut adversary =
+            Adversary::new(self.faulty.iter().copied().map(u32::from)).delivery(fixed(0));
         self.sim_mut()
-            .execute_effects(now, node_id, effects, &mut fixed(0))
+            .execute_effects(now, node_id.into(), effects, &mut adversary)
     }
 
     pub(super) fn fire_view_timer(&mut self, id: u32) -> Result<()> {
         let node_id = NodeID(id);
         let timers = self
             .sim_mut()
-            .timers_mut(node_id)
+            .timers_mut(ReplicaID::from(node_id))
             .with_context(|| format!("failed to find timers for {node_id:?}"))?;
         ensure!(
             timers.lock_timer().is_none(),
@@ -216,9 +220,9 @@ impl Adapter {
 
         let node = self
             .sim_mut()
-            .replica_mut(node_id)
+            .replica_mut(ReplicaID::from(node_id))
             .with_context(|| format!("failed to find node {node_id:?}"))?;
-        node.add_input_to_queue(DriverInput::ViewTimerFired(view));
+        node.add_input_to_queue(StateMachineInput::ViewTimerFired(view));
         Ok(())
     }
 
@@ -226,7 +230,7 @@ impl Adapter {
         let node_id = NodeID(id);
         let timers = self
             .sim_mut()
-            .timers_mut(node_id)
+            .timers_mut(ReplicaID::from(node_id))
             .with_context(|| format!("failed to find timers for {node_id:?}"))?;
         let Some(TimerEvent::LockTimeout(view)) = timers.take_lock() else {
             bail!("no lock timer for {node_id:?}");
@@ -234,9 +238,9 @@ impl Adapter {
 
         let node = self
             .sim_mut()
-            .replica_mut(node_id)
+            .replica_mut(ReplicaID::from(node_id))
             .with_context(|| format!("failed to find node {node_id:?}"))?;
-        node.add_input_to_queue(DriverInput::LockTimerFired(view));
+        node.add_input_to_queue(StateMachineInput::LockTimerFired(view));
         Ok(())
     }
 
@@ -246,7 +250,7 @@ impl Adapter {
         let message = Message::<IncrementalScheme, TestCommand>::decode_all(&mut &packet.bytes[..])
             .map_err(|err| anyhow!("failed to decode message from {:?}: {err}", packet.from))?;
         self.sim_mut()
-            .replica_mut(node_id)
+            .replica_mut(ReplicaID::from(node_id))
             .context("failed to find node")?
             .add_input_to_queue(message.into_input(packet.from));
         Ok(())
@@ -256,7 +260,7 @@ impl Adapter {
         let node_id = NodeID(id);
         let node = self
             .state()
-            .replica(node_id)
+            .replica(ReplicaID::from(node_id))
             .with_context(|| format!("failed to find node {node_id:?}"))?;
         let storage: &dyn ReadStorage<IncrementalScheme, TestCommand> = node.storage();
         let requests = self
@@ -271,7 +275,7 @@ impl Adapter {
                 completed.push(hash);
                 continue;
             }
-            let branch = self.sim().missing_branch(node_id, hash);
+            let branch = self.sim().missing_branch(ReplicaID::from(node_id), hash);
             if branch.is_empty() {
                 continue;
             }
@@ -280,7 +284,7 @@ impl Adapter {
                     .map_err(|err| {
                         anyhow!("failed to decode synced block for {node_id:?}: {err}")
                     })?;
-                inputs.push(DriverInput::BlockSynced(block));
+                inputs.push(StateMachineInput::BlockSynced(block));
             }
             completed.push(hash);
         }
@@ -291,7 +295,7 @@ impl Adapter {
         );
         let node = self
             .sim_mut()
-            .replica_mut(node_id)
+            .replica_mut(ReplicaID::from(node_id))
             .with_context(|| format!("failed to find node {node_id:?}"))?;
         for input in inputs {
             node.add_input_to_queue(input);
