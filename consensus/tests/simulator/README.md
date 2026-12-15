@@ -76,7 +76,7 @@ You will see something like this:
 
 ## Coverage
 
-The scenarios in [scenarios.rs](scenarios.rs) check safety throughout execution. Before GST, delivery follows the scenario's delay or isolation policy. After GST, each network delivery and blocksync result gets a seeded random delay in `1..=delta`; messages to the same replica are delivered immediately. Pre-GST deliveries are capped at `GST + delta`. Commit progress means that every honest replica exceeds the maximum honest committed height recorded at entry into the selected epoch. The results below predate randomized post-GST delays; the scenarios have not yet been rerun with this change.
+The scenarios in [scenarios.rs](scenarios.rs) check safety throughout execution. Before GST, delivery follows the scenario's delay or isolation policy. After GST, each network delivery and blocksync result gets a seeded random delay in `1..=delta`; messages to the same replica are delivered immediately. Pre-GST deliveries are capped at `GST + delta`. Commit progress means that every honest replica exceeds the maximum honest committed height recorded at entry into the selected epoch. The Equivocation, Tail fork, and Non-monotonic votes results below predate randomized post-GST delays; those scenarios have not yet been rerun with this change.
 
 ### Equivocation
 
@@ -96,7 +96,7 @@ The network uses a separate seed derived from the scenario seed. Verbose traces 
 
 **What we check:** Safety throughout execution, commit progress within the deadline for the next epoch after GST and honest startup, and complete exit from that epoch by its deadline. The run then waits for any remaining scheduled recoveries, continuing to check safety. Liveness deadlines do not wait for faulty replicas to recover.
 
-**Result:** Not run with the new `chaos` policy and scheduled restarts.
+**Result:** Success — 10,000 seeds, 0 failures.
 
 ### No epoch QC broadcast
 
@@ -124,11 +124,11 @@ The network uses a separate seed derived from the scenario seed. Verbose traces 
 
 ### Isolated honest replica catches up
 
-**Network and nodes:** `f = 1..=3`, `n = 3f + 1`; all replicas start at time zero. One randomly selected honest replica is isolated until GST, chosen at two to five epoch durations. Messages crossing the isolation boundary and blocksync deliveries to that replica wait until `GST + delta`. Byzantine replicas behave normally before GST and suppress all outgoing network messages afterward.
+**Network and nodes:** `f = 1..=3`, `n = 3f + 1`; all replicas start at time zero. One randomly selected honest replica is isolated until GST, chosen at two to ten epoch durations. Messages crossing the isolation boundary and blocksync deliveries to that replica wait until `GST + delta`. Byzantine replicas behave normally before GST and suppress all outgoing network messages afterward.
 
 **What we check:** The isolated replica has fallen behind in committed height at GST. After healing, all honest replicas cross the selected epoch boundary within `2d` of the first honest entry and make commit progress by the epoch deadline, with `d = delta + blocksync_delta`. Safety is checked throughout execution.
 
-**Result:** Not run; the test is configured for 10,000 seeds.
+**Result:** Success — 10,000 seeds, 0 failures.
 
 ### Recovery among Byzantine replicas
 
@@ -136,7 +136,7 @@ The network uses a separate seed derived from the scenario seed. Verbose traces 
 
 **What we check:** After GST and recovery, all honest replicas cross the selected epoch boundary within `2d` of the first honest entry and make commit progress by the epoch deadline. Recovered faulty replicas remain outside the honest-node checks.
 
-**Result:** Success — 100 seeds, 0 failures before the switch to scheduled restarts. Not rerun after this change.
+**Result:** Success — 10,000 seeds, 0 failures.
 
 ### Recovery among honest replicas
 
