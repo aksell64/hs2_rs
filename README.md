@@ -7,6 +7,7 @@ A Rust implementation of chained HotStuff-2 Byzantine fault tolerant consensus. 
 
 - [Protocol pseudocode](docs/spec/protocol.md)
 - [Quint specification](docs/spec/quint/README.md)
+- [Quint MBT](consensus/tests/mbt/main.rs)
 - [Rust implementation](consensus/src/lib.rs)
 - [Deterministic simulation testing (DST)](consensus/tests/simulator/README.md)
 - [Safety and liveness proofs](docs/spec/proofs.md)
