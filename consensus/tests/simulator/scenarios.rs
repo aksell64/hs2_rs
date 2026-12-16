@@ -26,12 +26,6 @@ use std::sync::Arc;
 const VERBOSE: bool = false;
 
 #[test]
-fn replay_seed() -> Result<()> {
-    let seed = 4719483656716592003;
-    replay(seed, no_epoch_qc_broadcast)
-}
-
-#[test]
 fn equivocation_test() -> Result<()> {
     for_each_seed(&random_seeds(4_000_000), equivocation)
 }
@@ -295,9 +289,65 @@ fn twins(seed: u64, verbose: bool) -> Result<()> {
 }
 
 #[test]
+#[should_panic(expected = "no events, no timers")]
+fn replay_message_loss_before_gst_liveness_violation() {
+    replay(16294208416658607535, message_loss_before_gst).unwrap();
+}
+
+fn message_loss_before_gst(seed: u64, verbose: bool) -> Result<()> {
+    let rnd = Randomness::new(seed);
+    let n = 4;
+    let delta = 10;
+    let lock_timeout = 100;
+    let view_timeout = 300;
+    let leaders = RoundRobin::new(n);
+    let epoch_duration = leaders.epoch_length() * view_timeout;
+    let gst = epoch_duration + view_timeout;
+    let next_epoch = leaders.epoch_end(1) + 1;
+
+    let sim = setup(n, delta, view_timeout, lock_timeout)
+        .rng(rnd.clone())
+        .verbose(verbose)
+        .build()?;
+    let delivery = until_gst(gst, delta, lossy(100, fixed(delta), rnd.clone()), rnd);
+    let adversary = Adversary::new([0])
+        .byzantine_node(NodeSelector::Id(NodeID(0)), silent_proxy)
+        .delivery(delivery);
+    let mut env = Env::new().adversary(adversary).invariant(safety());
+    let mut runner = Runner::new(sim);
+    runner.note(format!("gst = {gst}, message loss before GST = 100%"));
+    runner.mark(0, "all remote messages dropped");
+    runner.mark(gst, "GST: reliable delivery");
+    runner.run_until(gst, &mut env)?;
+
+    let ctx = runner.context(&env);
+    for id in ctx.honest_nodes() {
+        let storage: &dyn ReadStorage<TestScheme, TestCommand> =
+            ctx.state.replica(id).unwrap().storage();
+        ensure!(
+            storage.get_cur_view()? == next_epoch - 1,
+            "{id:?} did not reach the epoch boundary"
+        );
+        ensure!(
+            storage.exists_wish(next_epoch)?,
+            "{id:?} did not send its Wish"
+        );
+        ensure!(
+            storage.get_wish_votes_count(next_epoch)? == 1,
+            "{id:?} should have received only its own Wish"
+        );
+    }
+
+    env = env
+        .stop_cond(|ctx| min_committed_height(ctx) > 0)
+        .deadline(gst + epoch_duration + 2 * delta);
+    runner.run(&mut env)
+}
+
+#[test]
 #[should_panic(expected = "no progress without QC broadcasts")]
-fn no_epoch_qc_broadcast_test() {
-    for_each_seed(&random_seeds(4_000_000), no_epoch_qc_broadcast).unwrap();
+fn replay_no_epoch_qc_broadcast_liveness_violation() {
+    replay(9018883062403043925, no_epoch_qc_broadcast).unwrap();
 }
 
 fn no_epoch_qc_broadcast(seed: u64, verbose: bool) -> Result<()> {
@@ -693,9 +743,9 @@ fn isolated_honest_catches_up(seed: u64, verbose: bool) -> Result<()> {
             Payload::Sync { .. } => (packet.to == isolated, blocksync_delta),
         };
         if blocked && ctx.now < gst {
-            gst - ctx.now + delay
+            DeliveryDecision::Delay(gst - ctx.now + delay)
         } else {
-            delay
+            DeliveryDecision::Delay(delay)
         }
     };
     let mut env = Env::new()
@@ -932,8 +982,8 @@ fn recovery(seed: u64, verbose: bool) -> Result<()> {
 
 #[test]
 #[should_panic(expected = "no events, no timers")]
-fn recovery_among_honest_test() {
-    for_each_seed(&random_seeds(4_000_000), recovery_among_honest).unwrap();
+fn replay_recovery_among_honest_liveness_violation() {
+    replay(9564308153959284907, recovery_among_honest).unwrap();
 }
 
 fn recovery_among_honest(seed: u64, verbose: bool) -> Result<()> {

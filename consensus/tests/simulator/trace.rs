@@ -1,7 +1,7 @@
 use crate::types::ReplicaID;
 use crate::viewer::{self, ViewerTrace};
-use hotstuff_consensus::mocks::scheme::TestDigest;
 use hotstuff_consensus::executor::Effects;
+use hotstuff_consensus::mocks::scheme::TestDigest;
 use hotstuff_consensus::timer::service::TimerCommand;
 use hotstuff_consensus::types::EpochTimeouts;
 use hotstuff_consensus::types::View;
@@ -148,6 +148,22 @@ impl<D: Digest> Trace<D> {
         snapshot: Option<Snapshot>,
     ) {
         self.lanes.record(now, node_id, event, effects, snapshot);
+    }
+
+    pub fn dropped<S: Scheme<Digest = D>, C: Command, CL: Debug>(
+        &mut self,
+        id: u64,
+        now: CL,
+        from: ReplicaID,
+        to: ReplicaID,
+        msg: &ProtocolMessage<S, C>,
+    ) {
+        self.viewer.dropped(id);
+        self.lanes.rows.push((
+            format!("{now:?}"),
+            Some(from),
+            format!("↳ dropped {} → {}", describe(msg), replica(to)),
+        ));
     }
 
     fn write(&self) -> io::Result<()> {

@@ -1,5 +1,5 @@
 use crate::adversary::{Adversary, ByzantineContext, ByzantineProxy, chained_proxy};
-use crate::delivery::{DeliveryContext, DeliveryPolicy};
+use crate::delivery::{DeliveryContext, DeliveryDecision, DeliveryPolicy};
 use crate::rng::Randomness;
 use crate::timeline::Timeline;
 use crate::trace::{Snapshot, Trace, describe, node, replica};
@@ -88,6 +88,8 @@ where
         simulator
     }
 
+    /// Advances virtual time to the next event, processes it, and executes the resulting effects.
+    /// Records replica states when tracing is enabled. Returns `false` if no event remains.
     pub fn tick<DP: DeliveryPolicy<CS, S, C, M>>(
         &mut self,
         adversary: &mut Adversary<CS, DP, S, C, M>,
@@ -220,6 +222,8 @@ where
         })
     }
 
+    /// Takes the next event, advances virtual time to its scheduled time, and executes it.
+    /// Returns the replica ID, event time, and resulting effects, or `None` if no event remains.
     fn advance_next_time<DP: DeliveryPolicy<CS, S, C, M>>(
         &mut self,
         adversary: &mut Adversary<CS, DP, S, C, M>,
@@ -341,7 +345,7 @@ where
 
             for to in recipients {
                 let at = if to == replica_id {
-                    now
+                    Some(now)
                 } else {
                     let packet = Packet {
                         to,
@@ -355,6 +359,10 @@ where
                 let id = self.next_message_id;
                 self.next_message_id += 1;
                 self.record_sent(id, replica_id, to, &envelope.msg);
+                let Some(at) = at else {
+                    self.record_dropped(id, now, replica_id, to, &envelope.msg);
+                    continue;
+                };
                 let event = Event::Deliver {
                     id,
                     packet: NetworkPacket {
@@ -386,7 +394,9 @@ where
                 to: replica_id,
                 payload: Payload::Sync { digest: &digest },
             };
-            let at = self.route(&mut adversary.delivery, now, &packet);
+            let Some(at) = self.route(&mut adversary.delivery, now, &packet) else {
+                continue;
+            };
             self.state
                 .timeline
                 .add_event(Event::Synced { replica_id, blocks }, at);
@@ -425,13 +435,15 @@ where
         policy: &mut DP,
         now: CS::Clock,
         packet: &Packet<S, C>,
-    ) -> CS::Clock {
+    ) -> Option<CS::Clock> {
         let context = DeliveryContext {
             now,
             state: &self.state,
         };
-        let delay = policy.route(&context, packet);
-        now.add(delay)
+        match policy.route(&context, packet) {
+            DeliveryDecision::Delay(delay) => Some(now.add(delay)),
+            DeliveryDecision::Drop => None,
+        }
     }
 
     pub fn missing_branch(&self, replica_id: ReplicaID, digest: S::Digest) -> Vec<Vec<u8>> {
@@ -698,6 +710,19 @@ where
     ) {
         if let Some(trace) = &mut self.trace {
             trace.viewer.sent(id, from, to, msg);
+        }
+    }
+
+    fn record_dropped(
+        &mut self,
+        id: u64,
+        now: CS::Clock,
+        from: ReplicaID,
+        to: ReplicaID,
+        msg: &ProtocolMessage<S, C>,
+    ) {
+        if let Some(trace) = &mut self.trace {
+            trace.dropped(id, now, from, to, msg);
         }
     }
 

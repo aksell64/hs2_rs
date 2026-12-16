@@ -1,25 +1,25 @@
-# Total-order broadcast поверх HotStuff-2
+# Total-order broadcast on top of HotStuff-2
 
-Модуль total-order broadcast из *Introduction to Reliable and Secure Distributed
-Programming* (Cachin, Guerraoui, Rodrigues), собранный из ноды консенсуса.
-Кластер из четырёх нод крутится в одном процессе.
+The total-order broadcast abstraction from *Introduction to Reliable and Secure
+Distributed Programming* (Cachin, Guerraoui, Rodrigues), built on consensus nodes.
+A cluster of four nodes runs in a single process.
 
-| Интерфейс модуля          | Здесь                                   |
+| Module interface          | Implementation                          |
 |---------------------------|-----------------------------------------|
 | `⟨tob, Broadcast \| m⟩`   | `Tob::broadcast` → `Client::propose`    |
 | `⟨tob, Deliver \| p, m⟩`  | `Output::on_committed` → `Tob::deliver` |
 
-## Раскладка
+## Project layout
 
 ```
-src/lib.rs    Message, Batch (команда), BatchMempool, Deliveries (Output), Tob, spawn_cluster
-src/main.rs   каждая нода рассылает 5 сообщений, все ноды печатают порядок доставки
+src/lib.rs    Message, Batch (command), BatchMempool, Deliveries (Output), Tob, spawn_cluster
+src/main.rs   each node broadcasts 5 messages, and all nodes print their delivery order
 ```
 
-Команда консенсуса — пачка сообщений `Batch`. Пустая пачка законна, поэтому
-лидеру всегда есть что предложить, даже если мемпул пуст.
+A consensus command is a batch of messages (`Batch`). Empty batches are valid,
+so the leader always has something to propose, even when its mempool is empty.
 
-## Запуск
+## Running
 
 ```bash
 cargo run -p tob
@@ -31,12 +31,13 @@ node 0: 2/m0 2/m1 ... 1/m4
 all 4 nodes delivered 20 messages in the same order
 ```
 
-## Ограничения
+## Limitations
 
-- Подписи фиктивные (`TestScheme`), сеть — `MemoryNetwork` в одном процессе.
-- Сообщение попадает только в мемпул своей ноды и предлагается, когда она
-  становится лидером.
-- Мемпул отдаёт сообщения при предложении и не возвращает их обратно: если блок
-  лидера не будет закоммичен (например, следующий лидер упал), его сообщения
-  потеряются, и validity не выполняется.
-- Пока мемпулы пусты, лидеры без паузы предлагают пустые пачки.
+- Signatures are mocks (`TestScheme`), and the network uses `MemoryNetwork`
+  within a single process.
+- A message enters only its originating node's mempool and is proposed when
+  that node becomes the leader.
+- The mempool removes messages when they are proposed and does not requeue them:
+  if the leader's block is not committed (for example, because the next leader
+  crashes), its messages are lost, violating validity.
+- While mempools are empty, leaders continuously propose empty batches.

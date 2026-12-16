@@ -1,7 +1,7 @@
 use crate::dsl::VirtualClock;
 use crate::rng::Randomness;
 use crate::trace::replica;
-use crate::types::{Duration, GlobalState, Packet, ReplicaID};
+use crate::types::{Duration, GlobalState, Packet, Payload, ReplicaID};
 use hotstuff_consensus::mocks::mempool::TestMempool;
 use hotstuff_consensus::mocks::scheme::{TestCommand, TestScheme};
 use hotstuff_consensus::types::block::Command;
@@ -25,6 +25,12 @@ pub struct DeliveryContext<
     pub state: &'a GlobalState<CS, S, C, M>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DeliveryDecision<D> {
+    Delay(D),
+    Drop,
+}
+
 pub trait DeliveryPolicy<
     CS: ClockSource,
     S: Scheme = TestScheme,
@@ -36,7 +42,7 @@ pub trait DeliveryPolicy<
         &mut self,
         context: &DeliveryContext<CS, S, C, M>,
         packet: &Packet<S, C>,
-    ) -> Duration<CS>;
+    ) -> DeliveryDecision<Duration<CS>>;
 }
 
 impl<CS, S, C, M, F> DeliveryPolicy<CS, S, C, M> for F
@@ -45,13 +51,13 @@ where
     S: Scheme,
     C: Command,
     M: Mempool<C>,
-    F: FnMut(&DeliveryContext<CS, S, C, M>, &Packet<S, C>) -> Duration<CS>,
+    F: FnMut(&DeliveryContext<CS, S, C, M>, &Packet<S, C>) -> DeliveryDecision<Duration<CS>>,
 {
     fn route(
         &mut self,
         context: &DeliveryContext<CS, S, C, M>,
         packet: &Packet<S, C>,
-    ) -> Duration<CS> {
+    ) -> DeliveryDecision<Duration<CS>> {
         self(context, packet)
     }
 }
@@ -63,8 +69,12 @@ pub struct FixedDelay<D> {
 impl<CS: ClockSource, S: Scheme, C: Command, M: Mempool<C>> DeliveryPolicy<CS, S, C, M>
     for FixedDelay<Duration<CS>>
 {
-    fn route(&mut self, _: &DeliveryContext<CS, S, C, M>, _: &Packet<S, C>) -> Duration<CS> {
-        self.delay
+    fn route(
+        &mut self,
+        _: &DeliveryContext<CS, S, C, M>,
+        _: &Packet<S, C>,
+    ) -> DeliveryDecision<Duration<CS>> {
+        DeliveryDecision::Delay(self.delay)
     }
 }
 
@@ -73,8 +83,12 @@ pub struct StableDelay;
 impl<CS: ClockSource, S: Scheme, C: Command, M: Mempool<C>> DeliveryPolicy<CS, S, C, M>
     for StableDelay
 {
-    fn route(&mut self, context: &DeliveryContext<CS, S, C, M>, _: &Packet<S, C>) -> Duration<CS> {
-        context.state.stable_net_delay()
+    fn route(
+        &mut self,
+        context: &DeliveryContext<CS, S, C, M>,
+        _: &Packet<S, C>,
+    ) -> DeliveryDecision<Duration<CS>> {
+        DeliveryDecision::Delay(context.state.stable_net_delay())
     }
 }
 
@@ -93,8 +107,48 @@ pub fn uniform(lo: u64, hi: u64, rng: Randomness) -> Uniform {
 }
 
 impl<S: Scheme, C: Command, M: Mempool<C>> DeliveryPolicy<VirtualClock, S, C, M> for Uniform {
-    fn route(&mut self, _: &Ctx<S, C, M>, _: &Packet<S, C>) -> Duration<VirtualClock> {
-        self.rng.range(self.lo, self.hi)
+    fn route(
+        &mut self,
+        _: &Ctx<S, C, M>,
+        _: &Packet<S, C>,
+    ) -> DeliveryDecision<Duration<VirtualClock>> {
+        DeliveryDecision::Delay(self.rng.range(self.lo, self.hi))
+    }
+}
+
+pub struct Lossy<P> {
+    percent: u64,
+    inner: P,
+    rng: Randomness,
+}
+
+pub fn lossy<P>(percent: u64, inner: P, rng: Randomness) -> Lossy<P> {
+    assert!(percent <= 100);
+    Lossy {
+        percent,
+        inner,
+        rng,
+    }
+}
+
+impl<CS, S, C, M, P> DeliveryPolicy<CS, S, C, M> for Lossy<P>
+where
+    CS: ClockSource,
+    S: Scheme,
+    C: Command,
+    M: Mempool<C>,
+    P: DeliveryPolicy<CS, S, C, M>,
+{
+    fn route(
+        &mut self,
+        context: &DeliveryContext<CS, S, C, M>,
+        packet: &Packet<S, C>,
+    ) -> DeliveryDecision<Duration<CS>> {
+        if matches!(&packet.payload, Payload::Message { .. }) && self.rng.chance(self.percent) {
+            DeliveryDecision::Drop
+        } else {
+            self.inner.route(context, packet)
+        }
     }
 }
 
@@ -108,8 +162,12 @@ pub fn hold_until(until: u64, delay: u64) -> HoldUntil {
 }
 
 impl<S: Scheme, C: Command, M: Mempool<C>> DeliveryPolicy<VirtualClock, S, C, M> for HoldUntil {
-    fn route(&mut self, context: &Ctx<S, C, M>, _: &Packet<S, C>) -> Duration<VirtualClock> {
-        self.until.saturating_sub(context.now) + self.delay
+    fn route(
+        &mut self,
+        context: &Ctx<S, C, M>,
+        _: &Packet<S, C>,
+    ) -> DeliveryDecision<Duration<VirtualClock>> {
+        DeliveryDecision::Delay(self.until.saturating_sub(context.now) + self.delay)
     }
 }
 
@@ -133,12 +191,19 @@ pub fn until_gst<P>(gst: u64, delta: u64, before: P, rng: Randomness) -> UntilGs
 impl<S: Scheme, C: Command, M: Mempool<C>, P: DeliveryPolicy<VirtualClock, S, C, M>>
     DeliveryPolicy<VirtualClock, S, C, M> for UntilGst<P>
 {
-    fn route(&mut self, context: &Ctx<S, C, M>, packet: &Packet<S, C>) -> Duration<VirtualClock> {
+    fn route(
+        &mut self,
+        context: &Ctx<S, C, M>,
+        packet: &Packet<S, C>,
+    ) -> DeliveryDecision<Duration<VirtualClock>> {
         if context.now >= self.gst {
-            return self.rng.range(1, self.delta);
+            return DeliveryDecision::Delay(self.rng.range(1, self.delta));
         }
         let cap = self.gst + self.delta - context.now;
-        self.before.route(context, packet).min(cap)
+        match self.before.route(context, packet) {
+            DeliveryDecision::Delay(delay) => DeliveryDecision::Delay(delay.min(cap)),
+            DeliveryDecision::Drop => DeliveryDecision::Drop,
+        }
     }
 }
 
@@ -275,7 +340,11 @@ impl Chaos {
 }
 
 impl<S: Scheme, C: Command, M: Mempool<C>> DeliveryPolicy<VirtualClock, S, C, M> for Chaos {
-    fn route(&mut self, context: &Ctx<S, C, M>, packet: &Packet<S, C>) -> Duration<VirtualClock> {
+    fn route(
+        &mut self,
+        context: &Ctx<S, C, M>,
+        packet: &Packet<S, C>,
+    ) -> DeliveryDecision<Duration<VirtualClock>> {
         let index = self
             .phases
             .partition_point(|phase| phase.start <= context.now)
@@ -317,14 +386,18 @@ impl Partition {
 }
 
 impl<S: Scheme, C: Command, M: Mempool<C>> DeliveryPolicy<VirtualClock, S, C, M> for Partition {
-    fn route(&mut self, context: &Ctx<S, C, M>, packet: &Packet<S, C>) -> Duration<VirtualClock> {
+    fn route(
+        &mut self,
+        context: &Ctx<S, C, M>,
+        packet: &Packet<S, C>,
+    ) -> DeliveryDecision<Duration<VirtualClock>> {
         let split = packet
             .from()
             .is_some_and(|from| self.group_of(from) != self.group_of(packet.to));
         if split && context.now < self.heal {
-            self.heal - context.now + self.delay
+            DeliveryDecision::Delay(self.heal - context.now + self.delay)
         } else {
-            self.delay
+            DeliveryDecision::Delay(self.delay)
         }
     }
 }
@@ -357,11 +430,105 @@ where
     A: DeliveryPolicy<VirtualClock, S, C, M>,
     B: DeliveryPolicy<VirtualClock, S, C, M>,
 {
-    fn route(&mut self, context: &Ctx<S, C, M>, packet: &Packet<S, C>) -> Duration<VirtualClock> {
+    fn route(
+        &mut self,
+        context: &Ctx<S, C, M>,
+        packet: &Packet<S, C>,
+    ) -> DeliveryDecision<Duration<VirtualClock>> {
         if (self.pred)(context, packet) {
             self.then.route(context, packet)
         } else {
             self.otherwise.route(context, packet)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::dsl::Setup;
+    use hotstuff_consensus::mocks::genesis::genesis_config;
+    use hotstuff_consensus::types::message::Message;
+
+    #[test]
+    fn lossy_is_seeded_and_respects_probability_bounds() -> anyhow::Result<()> {
+        let sim = Setup::new(4).build()?;
+        let context = DeliveryContext {
+            now: 0,
+            state: sim.state(),
+        };
+        let genesis = genesis_config::<_, TestCommand>(TestScheme { n: 4, id: None });
+        let msg = Message::QCMsg(genesis.qc);
+        let packet = Packet {
+            to: ReplicaID::from(NodeID(1)),
+            payload: Payload::Message {
+                from: ReplicaID::from(NodeID(0)),
+                msg: &msg,
+            },
+        };
+        assert_eq!(
+            lossy(0, fixed(7), Randomness::new(1)).route(&context, &packet),
+            DeliveryDecision::Delay(7)
+        );
+        assert_eq!(
+            lossy(100, fixed(7), Randomness::new(1)).route(&context, &packet),
+            DeliveryDecision::Drop
+        );
+
+        let mut first = lossy(30, fixed(7), Randomness::new(42));
+        let mut second = lossy(30, fixed(7), Randomness::new(42));
+        let decisions: Vec<_> = (0..100).map(|_| first.route(&context, &packet)).collect();
+        let replay: Vec<_> = (0..100).map(|_| second.route(&context, &packet)).collect();
+        assert_eq!(decisions, replay);
+        assert!(decisions.contains(&DeliveryDecision::Drop));
+        assert!(decisions.contains(&DeliveryDecision::Delay(7)));
+        Ok(())
+    }
+
+    #[test]
+    fn until_gst_preserves_losses_before_gst_and_delivers_after() -> anyhow::Result<()> {
+        let sim = Setup::new(4).build()?;
+        let mut context = DeliveryContext {
+            now: 99,
+            state: sim.state(),
+        };
+        let genesis = genesis_config::<_, TestCommand>(TestScheme { n: 4, id: None });
+        let digest = genesis.qc.block();
+        let msg = Message::QCMsg(genesis.qc);
+        let packet = Packet {
+            to: ReplicaID::from(NodeID(1)),
+            payload: Payload::Message {
+                from: ReplicaID::from(NodeID(0)),
+                msg: &msg,
+            },
+        };
+        let sync = Packet {
+            to: packet.to,
+            payload: Payload::Sync { digest: &digest },
+        };
+        let mut delivery = until_gst(
+            100,
+            10,
+            lossy(100, fixed(1_000), Randomness::new(1)),
+            Randomness::new(2),
+        );
+        assert_eq!(delivery.route(&context, &packet), DeliveryDecision::Drop);
+        assert_eq!(delivery.route(&context, &sync), DeliveryDecision::Delay(11));
+        let mut reliable = until_gst(100, 10, fixed(1_000), Randomness::new(2));
+        assert_eq!(
+            reliable.route(&context, &packet),
+            DeliveryDecision::Delay(11)
+        );
+
+        for now in 100..200 {
+            context.now = now;
+            for packet in [&packet, &sync] {
+                assert!(matches!(
+                    delivery.route(&context, packet),
+                    DeliveryDecision::Delay(1..=10)
+                ));
+            }
+        }
+        Ok(())
     }
 }

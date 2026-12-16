@@ -330,7 +330,11 @@ pub fn random_seeds(count: usize) -> Vec<u64> {
 /// Pass the scenario function directly so its name is available for the trace.
 pub fn replay(seed: u64, scenario: impl FnOnce(u64, bool) -> Result<()>) -> Result<()> {
     with_name(std::any::type_name_of_val(&scenario), || {
-        scenario(seed, true)
+        let result = scenario(seed, true);
+        if let Err(err) = &result {
+            record_violation(&format!("{err:#}"))?;
+        }
+        result
     })
 }
 
