@@ -125,6 +125,7 @@ struct MessageRecord {
     channel: &'static str,
     send: usize,
     recv: Option<usize>,
+    dropped: bool,
 }
 
 #[derive(Serialize)]
@@ -323,6 +324,7 @@ impl<D: Digest> ViewerTrace<D> {
             channel: "net",
             send: self.current_step(),
             recv: None,
+            dropped: false,
         };
         self.messages.push(record);
     }
@@ -330,6 +332,11 @@ impl<D: Digest> ViewerTrace<D> {
     pub fn received(&mut self, id: u64) {
         let step = self.current_step();
         self.messages[id as usize].recv = Some(step);
+    }
+
+    pub fn dropped(&mut self, id: u64) {
+        self.messages[id as usize].dropped = true;
+        self.tag("drop");
     }
 
     pub fn finish(&mut self, nodes: BTreeMap<ReplicaID, NodeSnapshot<D>>) {

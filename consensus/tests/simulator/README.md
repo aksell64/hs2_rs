@@ -62,11 +62,14 @@ Run the same command again to resume from the checkpoint's `next_seed`. The file
 
 The browser viewer shows the message timeline, block tree, QCs, commits, and replica state at each simulation step. Select a step to inspect its input, effects, state changes, and preceding events.
 
-Runs with `verbose = true` save traces under `target/tmp/traces/`. To record a specific run, set the seed and scenario in the existing `replay_seed` test, using `replay(seed, equivocation)` for example, then run:
+Runs with `verbose = true` save traces under `target/tmp/traces/`. Saved attack cases have dedicated `replay_<scenario>_liveness_violation` tests, numbered `_1`, `_2` when there are multiple cases. Each runs one fixed seed with tracing enabled. These replay tests use `should_panic` with the expected error. For example:
 
 ```bash
-cargo test -p hotstuff-consensus --features dst --test simulator --release scenarios::replay_seed -- --exact --nocapture
+cargo test -p hotstuff-consensus --features dst --test simulator --release \
+  scenarios::replay_message_loss_before_gst_liveness_violation -- --exact --nocapture
 ```
+
+To record another scenario and seed, add a test calling `replay(seed, scenario)`. To run all saved attack replays sequentially, use the filter `scenarios::replay_` without `--exact` and add `--test-threads=1`.
 
 Run the `python3 ... --serve` command printed under `Open trace`. It starts a local HTTP server and opens the viewer in a browser. Press `Ctrl+C` to stop the server.
 
@@ -98,13 +101,25 @@ The network uses a separate seed derived from the scenario seed. Verbose traces 
 
 **Result:** Success — 10,000 seeds, 0 failures.
 
+### Message loss before GST
+
+**Network and nodes:** Four replicas start at time zero. Byzantine `n0` suppresses outgoing network messages. All messages between replicas are dropped before `GST = 1500`; self-delivery remains immediate. After GST, new messages are delivered within `delta = 10`.
+
+**What we check:** Safety throughout execution. At GST, each honest replica must be in view 3 with its `Wish(4)` sent and only its own Wish vote collected. The run then attempts to make commit progress.
+
+**Result:**
+
+`replay_message_loss_before_gst_liveness_violation`: **Failure of liveness.** At time 1200, all remote copies of `Wish(4)` are lost. Each honest replica has one vote out of the three required for a TC, and all epoch timers have expired. There is no retransmission timer, so reliable delivery after GST cannot restart progress. The test expects `no events, no timers`.
+
 ### No epoch QC broadcast
 
 **Network and nodes:** `n = 4`, `f = 1`; staggered starts and `chaos` before GST, followed by delivery delays in `1..=delta`. All three honest replicas are mutants that suppress standalone QC broadcasts at epoch boundaries, while retaining proposals, statuses, TC forwarding, timers, and block synchronization. They remain included in all honest-node checks. Node `n0`, the first leader of every epoch, is Byzantine. After GST, it reveals the first available epoch-boundary QC to one randomly selected honest replica, then suppresses all further outgoing network messages.
 
-**What we check:** Safety throughout execution and commit progress by `first_epoch_entry + epoch_duration + 2d`, where `d = delta + blocksync_delta`. The measured epoch is the next one after the highest honest view once GST has passed and every honest replica has started. The Rust test expects a panic containing `no progress without QC broadcasts`, so reproducing the commit-progress failure passes the test.
+**What we check:** Safety throughout execution and commit progress by `first_epoch_entry + epoch_duration + 2d`, where `d = delta + blocksync_delta`. The measured epoch is the next one after the highest honest view once GST has passed and every honest replica has started.
 
-**Result:** **Commit-progress deadline missed**, reproduced with seed `9018883062403043925`. At steps 2546–2548, `n0` sends `QC(275)` only to `n3`, which enters epoch 276 without rebroadcasting it. Nodes `n1` and `n2` receive the QC later through status messages and start their epoch timers roughly one and two view timeouts behind `n3`. This misalignment prevents the proposal in view 277 from gathering a quorum; all honest committed heights remain at 267 through the deadline of 149281. The trace demonstrates a missed progress deadline, not a permanent halt.
+**Result:**
+
+`replay_no_epoch_qc_broadcast_liveness_violation`: **Commit-progress deadline missed.** At steps 2546–2548, `n0` sends `QC(275)` only to `n3`, which enters epoch 276 without rebroadcasting it. Nodes `n1` and `n2` receive the QC later through status messages and start their epoch timers roughly one and two view timeouts behind `n3`. This misalignment prevents the proposal in view 277 from gathering a quorum; all honest committed heights remain at 267 through the deadline of 149281. The trace demonstrates a missed progress deadline, not a permanent halt. The test expects `no progress without QC broadcasts`.
 
 ### Tail fork
 
@@ -144,4 +159,6 @@ The network uses a separate seed derived from the scenario seed. Verbose traces 
 
 **What we check:** Whether the honest replicas can resume epoch advancement and commit progress after recovery.
 
-**Result:** **Failure of liveness**, reproduced with seed `4532161160992623299` before the switch to scheduled restarts; not rerun after this change. Some recovered replicas remain in an old epoch after missing its boundary certificates; the current recovery path does not ensure they receive a newer QC or TC. The remaining replicas cannot assemble the quorum needed to advance, and the simulation stalls with `no events, no timers`. The Rust test expects this panic, so reproducing the failure passes the test. These additional honest crashes exceed the fixed fault model.
+**Result:**
+
+`replay_recovery_among_honest_liveness_violation`: **Failure of liveness.** Recovered replica `n5` remains in view 7 while the other honest replicas reach view 71. It missed the certificates needed to catch up, and the remaining replicas cannot assemble the quorum needed to enter epoch 72 while the Byzantine replicas are silent. All timers expire, and the simulation stalls at time 207133 with `no events, no timers`, which the test expects. These additional honest crashes exceed the fixed fault model.
