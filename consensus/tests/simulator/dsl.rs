@@ -322,6 +322,11 @@ pub fn time_reached<S: Scheme, C: Command, M: Mempool<C>>(
     move |ctx| ctx.state.next_time().is_none_or(|at| at > time)
 }
 
+/// Seed count for a scenario; `DST_SEEDS` overrides the default, e.g. for CI.
+pub fn seed_count(default: usize) -> usize {
+    std::env::var("DST_SEEDS").ok().and_then(|v| v.parse().ok()).unwrap_or(default)
+}
+
 pub fn random_seeds(count: usize) -> Vec<u64> {
     let mut rng = SplitMix64::new(0);
     (0..count).map(|_| rng.next_u64()).collect()
