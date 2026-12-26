@@ -1,0 +1,99 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  QUINT_VERSION: 0.32.0
+  QUINT_EVALUATOR: v0.6.0
+  # Quint runs on Node, whose default ~2 GB heap is too small for longer traces.
+  NODE_OPTIONS: --max-old-space-size=8192
+
+jobs:
+  fmt:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt
+      - run: cargo fmt --all --check
+
+  rust:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo clippy --workspace --all-targets --all-features
+      - run: cargo test --workspace
+
+  dst:
+    runs-on: ubuntu-latest
+    env:
+      DST_SEEDS: "1000"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test --release -p hotstuff-consensus --features dst --test simulator
+
+  mbt:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - run: npm install -g @informalsystems/quint@${{ env.QUINT_VERSION }}
+      # Quint fetches its evaluator from GitHub anonymously and hits the rate limit.
+      - name: Fetch quint evaluator
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          dir="$HOME/.quint/rust-evaluator-$QUINT_EVALUATOR"
+          mkdir -p "$dir"
+          gh release download "evaluator/$QUINT_EVALUATOR" -R informalsystems/quint \
+            -p 'quint_evaluator-x86_64-unknown-linux-gnu.tar.gz' -O - | tar -xz -C "$dir"
+      # One test at a time: each quint run can take several GB of memory.
+      - run: cargo test --release -p hotstuff-consensus --features mbt --test mbt -- --test-threads=1
+
+  quint:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        model: [n4f0, n4f1, n7f2]
+        step: [step, step_stabilized]
+    defaults:
+      run:
+        working-directory: docs/spec/quint
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - run: npm install -g @informalsystems/quint@${{ env.QUINT_VERSION }}
+      # Quint fetches its evaluator from GitHub anonymously and hits the rate limit.
+      - name: Fetch quint evaluator
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          dir="$HOME/.quint/rust-evaluator-$QUINT_EVALUATOR"
+          mkdir -p "$dir"
+          gh release download "evaluator/$QUINT_EVALUATOR" -R informalsystems/quint \
+            -p 'quint_evaluator-x86_64-unknown-linux-gnu.tar.gz' -O - | tar -xz -C "$dir"
+      - if: matrix.model == 'n4f1' && matrix.step == 'step'
+        run: make test
+      - run: make sim MODEL=${{ matrix.model }} STEP=${{ matrix.step }} MAX_STEPS=300 SAMPLES=10 SEED=1

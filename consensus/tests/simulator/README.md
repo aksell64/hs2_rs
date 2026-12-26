@@ -48,6 +48,8 @@ fn happy_path_seeds() -> anyhow::Result<()> {
 }
 ```
 
+Set `DST_SEEDS` to override the number of seeds; CI uses `DST_SEEDS=1000`.
+
 `for_each_seed` reports completed seeds every 3% and at completion. Set `DST_CHECKPOINT` to save progress every 10 seconds, at each progress report, and before replaying a failure:
 
 ```bash
