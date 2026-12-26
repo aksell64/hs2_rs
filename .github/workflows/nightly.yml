@@ -1,0 +1,133 @@
+name: Nightly
+
+on:
+  schedule:
+    - cron: "0 1 * * *"
+  workflow_dispatch:
+    inputs:
+      slice:
+        description: Slice of the seed sequence to run, 0-15 (default is the night number mod 16)
+        required: false
+
+concurrency:
+  group: nightly
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  dst:
+    runs-on: ubuntu-latest
+    timeout-minutes: 340
+    strategy:
+      fail-fast: false
+      matrix:
+        scenario:
+          - equivocation_test
+          - twins_test
+          - tail_fork_test
+          - non_monotonic_votes_test
+          - isolated_honest_catches_up_test
+          - recovery_test
+        shard: [0, 1, 2, 3]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      # 4M seeds don't fit in one night: each night runs 1/16 of them across 4 jobs.
+      - name: Pick shard
+        env:
+          SLICE: ${{ inputs.slice }}
+          JOB: ${{ matrix.shard }}
+        run: |
+          slice=${SLICE:-$(( $(date +%s) / 86400 % 16 ))}
+          echo "DST_SHARD=$(( slice * 4 + JOB ))/64" >> "$GITHUB_ENV"
+      - name: Run
+        run: |
+          set -o pipefail
+          cargo test --release -p hotstuff-consensus --features dst --test simulator \
+            scenarios::${{ matrix.scenario }} -- --exact --nocapture 2>&1 | tee dst.log
+      - name: Collect failure
+        if: failure()
+        run: |
+          dir="failure/${{ matrix.scenario }}-${{ matrix.shard }}"
+          mkdir -p "$dir"
+          tail -n 200 dst.log > "$dir/log.txt"
+          cp -R target/tmp/traces "$dir/" 2>/dev/null || true
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: dst-${{ matrix.scenario }}-${{ matrix.shard }}
+          path: failure/
+          retention-days: 14
+
+  report:
+    needs: dst
+    if: failure()
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      issues: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+      HAS_CLAUDE: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN != '' }}
+      HAS_OPENAI: ${{ secrets.OPENAI_API_KEY != '' }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+      # One open issue collects all nightly failures.
+      - name: Open or update issue
+        run: |
+          {
+            echo "Nightly run failed on $(git rev-parse --short HEAD): $RUN_URL"
+            echo
+            for log in artifacts/*/*/log.txt; do
+              echo "<details><summary>$(basename "$(dirname "$log")")</summary>"
+              echo
+              echo '```'
+              grep -E "seed|Error|panicked|violation" "$log" | tail -n 20
+              echo '```'
+              echo "</details>"
+            done
+          } > body.md
+          issue=$(gh issue list --label nightly --state open --json number --jq '.[0].number')
+          if [ -z "$issue" ]; then
+            gh label create nightly --color B60205 --force
+            gh issue create --title "Nightly failures" --label nightly --body-file body.md
+          else
+            gh issue comment "$issue" --body-file body.md
+          fi
+      - name: Analyze with Claude
+        if: env.HAS_CLAUDE == 'true'
+        uses: anthropics/claude-code-action@v1
+        with:
+          claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          github_token: ${{ github.token }}
+          prompt: |
+            The nightly DST run failed: ${{ env.RUN_URL }}.
+            Logs and traces of the failed shards are in ./artifacts.
+            For each failure find the scenario, seed and violated invariant, give the
+            command to replay it locally, and suggest the likely cause in the code.
+            Post the result as one comment on the open issue labelled `nightly`.
+            Do not change code or open pull requests.
+          claude_args: --allowedTools "Read,Grep,Glob,Bash(gh issue list:*),Bash(gh issue comment:*)"
+      - name: Analyze with Codex
+        if: env.HAS_OPENAI == 'true'
+        uses: openai/codex-action@v1
+        with:
+          openai-api-key: ${{ secrets.OPENAI_API_KEY }}
+          prompt: |
+            The nightly DST run failed. Logs and traces of the failed shards are in ./artifacts.
+            For each failure find the scenario, seed and violated invariant, give the
+            command to replay it locally, and suggest the likely cause in the code.
+            Do not change any files.
+          output-file: analysis.md
+      - name: Post Codex analysis
+        if: env.HAS_OPENAI == 'true'
+        run: |
+          issue=$(gh issue list --label nightly --state open --json number --jq '.[0].number')
+          gh issue comment "$issue" --body-file analysis.md
