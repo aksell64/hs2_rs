@@ -48,7 +48,7 @@ fn happy_path_seeds() -> anyhow::Result<()> {
 }
 ```
 
-Set `DST_SEEDS` to override the number of seeds; CI uses `DST_SEEDS=1000`.
+Set `DST_SEEDS` to override the number of seeds; CI uses `DST_SEEDS=1000`. Set `DST_SHARD=i/n` to run every n-th seed starting at index i; the nightly workflow uses it to cover all 4M seeds over 16 nights.
 
 `for_each_seed` reports completed seeds every 3% and at completion. Set `DST_CHECKPOINT` to save progress every 10 seconds, at each progress report, and before replaying a failure:
 

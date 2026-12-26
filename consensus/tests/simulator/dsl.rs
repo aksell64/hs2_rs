@@ -346,7 +346,21 @@ pub fn replay(seed: u64, scenario: impl FnOnce(u64, bool) -> Result<()>) -> Resu
     })
 }
 
+/// `DST_SHARD=i/n` keeps every n-th seed starting at index i, to split a run across machines.
+fn shard(seeds: &[u64]) -> Result<Vec<u64>> {
+    let Ok(spec) = std::env::var("DST_SHARD") else {
+        return Ok(seeds.to_vec());
+    };
+    let (i, n) = spec
+        .split_once('/')
+        .and_then(|(i, n)| Some((i.parse::<usize>().ok()?, n.parse::<usize>().ok()?)))
+        .with_context(|| format!("DST_SHARD must be i/n, got {spec}"))?;
+    ensure!(i < n, "DST_SHARD index {i} must be less than {n}");
+    Ok(seeds.iter().skip(i).step_by(n).copied().collect())
+}
+
 pub fn for_each_seed(seeds: &[u64], test: impl Fn(u64, bool) -> Result<()>) -> Result<()> {
+    let seeds = &shard(seeds)?;
     let path = std::env::var_os("DST_CHECKPOINT").map(std::path::PathBuf::from);
     let mut progress = SeedProgress::new(std::any::type_name_of_val(&test), seeds, path)?;
     for &seed in &seeds[progress.completed()..] {
