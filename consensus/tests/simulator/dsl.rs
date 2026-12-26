@@ -324,7 +324,10 @@ pub fn time_reached<S: Scheme, C: Command, M: Mempool<C>>(
 
 /// Seed count for a scenario; `DST_SEEDS` overrides the default, e.g. for CI.
 pub fn seed_count(default: usize) -> usize {
-    std::env::var("DST_SEEDS").ok().and_then(|v| v.parse().ok()).unwrap_or(default)
+    std::env::var("DST_SEEDS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(default)
 }
 
 pub fn random_seeds(count: usize) -> Vec<u64> {
