@@ -13,6 +13,8 @@ env:
   CARGO_TERM_COLOR: always
   QUINT_VERSION: 0.32.0
   QUINT_EVALUATOR: v0.6.0
+  # Quint runs on Node, whose default ~2 GB heap is too small for longer traces.
+  NODE_OPTIONS: --max-old-space-size=8192
 
 jobs:
   fmt:
