@@ -29,6 +29,16 @@ module scenariosTest {
     block_generator' = block_generator,
   }
 
+  action clear_inbox(id: NodeID): bool = all {
+    nodes_states' = nodes_states,
+    prev_nodes_states' = prev_states_of(nodes_states),
+    net' = net.with("inbox", net.inbox.put(id, [])),
+    qc_views' = qc_views,
+    all_qcs' = all_qcs,
+    blocksyncs' = blocksyncs,
+    block_generator' = block_generator,
+  }
+
   def view_of(id: NodeID): View = nodes_states.get(id).sm.pacemaker.cur_view
   def voted_of(id: NodeID): View = nodes_states.get(id).sm.consensus.voted_view
   def high_qc_of(id: NodeID): CertifiedBlock = nodes_states.get(id).sm.pacemaker.get_high_qc()
@@ -386,33 +396,46 @@ module scenariosTest {
 
   run leaderProposesAfterSyncTest =
     val h1 = SYNC_BLOCK_1.hash
+    val qc: CertifiedBlock = {
+      certificate: { signature: QuorumCert(Set(0, 1, 3)) }, block: h1, view: 1
+    }
+    val duplicate_vote = vote_packet(1, 1, h1)
     init
       .then(3.reps(_ => checked_step(1)))
       .expect(stored(1, h1))
+      .then(clear_inbox(2))
       .then(inject(2, vote_packet(0, 1, h1)))
       .then(inject(2, vote_packet(1, 1, h1)))
       .then(inject(2, vote_packet(3, 1, h1)))
       .then(5.reps(_ => checked_step(2)))
-      .expect(nodes_states.get(2).sm.keeper.by_block.get(h1) == [NewQC({
-        certificate: { signature: QuorumCert(Set(0, 1, 3)) }, block: h1, view: 1
-      })])
+      .expect(nodes_states.get(2).sm.keeper.by_block.get(h1) == [NewQC(qc)])
       .expect(view_of(2) == 1)
       .expect(high_qc_of(2) == GENESIS_QC)
       .expect(not(stored(2, h1)))
       .expect(not(leader_finished(2)))
       .expect(has_sync_requests(2))
       .expect(nodes_states.get(2).sm.keeper.by_block.keys() == Set(h1))
-      .then(synchronize_node(2))
+      .expect(nodes_states.get(2).queue == [] and net.inbox.get(2) == [])
+      .then(inject(2, duplicate_vote))
+      .then(synchronize_node(2)).expect(safety_inv)
+      .expect(nodes_states.get(2).queue == [packet_to_input(duplicate_vote), BlockSynced(SYNC_BLOCK_1)])
+      .expect(not(has_sync_requests(2)))
+      .then(checked_step(2))
+      .expect(not(stored(2, h1)))
+      .expect(nodes_states.get(2).queue == [BlockSynced(SYNC_BLOCK_1)])
       .then(checked_step(2))
       .expect(stored(2, h1))
+      .expect(nodes_states.get(2).queue == [NewQC(qc)])
+      .expect(nodes_states.get(2).sm.keeper.by_block.keys() == Set())
       .expect(not(leader_finished(2)))
       .then(checked_step(2))
       .expect(view_of(2) == 2)
-      .expect(high_qc_of(2).view == 1)
+      .expect(high_qc_of(2) == qc)
       .expect(not(leader_finished(2)))
       .expect(nodes_states.get(2).sm.pending_proposal_view == Some(2))
       .then(checked_step(2))
       .expect(leader_finished(2))
+      .expect(nodes_states.get(2).sm.pending_proposal_view == None)
       .expect(nodes_states.get(2).sm.keeper.by_block.keys() == Set())
       .expect(net.inbox.get(3).select(p => p.msg == ProposalMsg(proposal(2, 2, high_qc_of(2)))).length() == 1)
   run proposalWaitsForCommandTest =
