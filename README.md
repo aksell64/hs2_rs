@@ -1,5 +1,7 @@
 # HotStuff-2 in Rust: Research Implementation
 
+[![CI](https://github.com/aksell64/hs2_rs/actions/workflows/ci.yml/badge.svg)](https://github.com/aksell64/hs2_rs/actions/workflows/ci.yml)
+
 > [!IMPORTANT]
 > This is a research implementation. It is not production-ready and must not be used in production systems.
 

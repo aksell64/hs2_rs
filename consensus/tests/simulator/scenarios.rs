@@ -27,7 +27,7 @@ const VERBOSE: bool = false;
 
 #[test]
 fn equivocation_test() -> Result<()> {
-    for_each_seed(&random_seeds(4_000_000), equivocation)
+    for_each_seed(&random_seeds(seed_count(4_000_000)), equivocation)
 }
 
 fn equivocation(seed: u64, verbose: bool) -> Result<()> {
@@ -119,7 +119,7 @@ fn equivocation(seed: u64, verbose: bool) -> Result<()> {
 
 #[test]
 fn twins_test() -> Result<()> {
-    for_each_seed(&random_seeds(4_000_000), twins)
+    for_each_seed(&random_seeds(seed_count(4_000_000)), twins)
 }
 
 fn twins(seed: u64, verbose: bool) -> Result<()> {
@@ -448,7 +448,7 @@ fn no_epoch_qc_broadcast(seed: u64, verbose: bool) -> Result<()> {
 
 #[test]
 fn tail_fork_test() -> Result<()> {
-    for_each_seed(&random_seeds(4_000_000), tail_fork)
+    for_each_seed(&random_seeds(seed_count(4_000_000)), tail_fork)
 }
 
 fn tail_fork(seed: u64, verbose: bool) -> Result<()> {
@@ -613,7 +613,7 @@ fn tail_fork(seed: u64, verbose: bool) -> Result<()> {
 
 #[test]
 fn non_monotonic_votes_test() -> Result<()> {
-    for_each_seed(&random_seeds(4_000_000), non_monotonic_votes)
+    for_each_seed(&random_seeds(seed_count(4_000_000)), non_monotonic_votes)
 }
 
 fn non_monotonic_votes(seed: u64, verbose: bool) -> Result<()> {
@@ -704,7 +704,7 @@ fn non_monotonic_votes(seed: u64, verbose: bool) -> Result<()> {
 
 #[test]
 fn isolated_honest_catches_up_test() -> Result<()> {
-    for_each_seed(&random_seeds(4_000_000), isolated_honest_catches_up)
+    for_each_seed(&random_seeds(seed_count(4_000_000)), isolated_honest_catches_up)
 }
 
 fn isolated_honest_catches_up(seed: u64, verbose: bool) -> Result<()> {
@@ -822,7 +822,7 @@ fn isolated_honest_catches_up(seed: u64, verbose: bool) -> Result<()> {
 
 #[test]
 fn recovery_test() -> Result<()> {
-    for_each_seed(&random_seeds(4_000_000), recovery)
+    for_each_seed(&random_seeds(seed_count(4_000_000)), recovery)
 }
 
 fn recovery(seed: u64, verbose: bool) -> Result<()> {
